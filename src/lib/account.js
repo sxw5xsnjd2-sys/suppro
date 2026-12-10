@@ -19,6 +19,7 @@ import {
 import {
   notifyOnboardingGateChange,
   ONBOARDING_DRAFT_STORAGE_KEY,
+  ONBOARDING_INTRO_COMPLETED_STORAGE_KEY,
   ONBOARDING_PREMIUM_COMPLETED_STORAGE_KEY,
   ONBOARDING_RATING_COMPLETED_STORAGE_KEY,
   ONBOARDING_REFERRAL_SOURCE_STORAGE_KEY,
@@ -184,7 +185,7 @@ export function buildProfilePayload({
   const mergedName =
     trimString(fallbackName) || trimString(questionnaireAnswers?.name);
 
-  return {
+  const payload = {
     id: userId,
     name: mergedName || null,
     age:
@@ -196,6 +197,15 @@ export function buildProfilePayload({
     height_cm: questionnaireHeightCm(questionnaireAnswers),
     weight_kg: questionnaireWeightKg(questionnaireAnswers),
   };
+
+  // Only values that were actually collected are sent. The short onboarding
+  // asks no questionnaire questions, and upserting nulls would erase an
+  // existing account's details (or record "unknown" as an answer).
+  return Object.fromEntries(
+    Object.entries(payload).filter(
+      ([key, value]) => key === "id" || (value !== null && value !== undefined)
+    )
+  );
 }
 
 export function formatAppleName(fullName) {
@@ -550,6 +560,7 @@ export async function clearLocalPersistedAppData(options = {}) {
   const onboardingStorageKeys = [
     QUESTIONNAIRE_STORAGE_KEY,
     ONBOARDING_DRAFT_STORAGE_KEY,
+    ONBOARDING_INTRO_COMPLETED_STORAGE_KEY,
     ONBOARDING_PREMIUM_COMPLETED_STORAGE_KEY,
     ONBOARDING_RATING_COMPLETED_STORAGE_KEY,
     ONBOARDING_REFERRAL_SOURCE_STORAGE_KEY,

@@ -7,6 +7,16 @@ function trimString(value) {
   return typeof value === "string" ? value.trim() : ""
 }
 
+// Same rule as normalizeOperationId in access-policy.js (kept inline so this
+// module stays self-contained for its tests).
+const OPERATION_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function normalizeOperationId(value) {
+  const id = trimString(value).toLowerCase()
+  return OPERATION_ID_PATTERN.test(id) ? id : ""
+}
+
 function normalizeWhitespace(value) {
   return trimString(value).replace(/\s+/g, " ").trim()
 }
@@ -205,6 +215,9 @@ export function validateScanSupplementPhotosRequest(rawBodyText) {
   const currentProduct = sanitizeCurrentProduct(body.currentProduct)
   const requestedProductId =
     trimString(body.productId) || trimString(currentProduct?.productId)
+  // The monthly-allowance operation this photo scan belongs to. Optional so
+  // Premium members on older app versions keep working; free members need it.
+  const scanOperationId = normalizeOperationId(body.scanOperationId)
 
   if (!Number.isFinite(scanSessionId) || (scanSessionId ?? 0) <= 0) {
     return buildInvalidPayloadResponse("Missing scanSessionId.")
@@ -235,6 +248,7 @@ export function validateScanSupplementPhotosRequest(rawBodyText) {
       productImage,
       currentProduct,
       requestedProductId,
+      scanOperationId,
     },
   }
 }

@@ -1,7 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
-  assertActiveRevenueCatEntitlement,
   authenticateSupabaseUser,
 } from "../_shared/revenuecat.ts";
 import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
@@ -1094,16 +1093,11 @@ Deno.serve(async (req) => {
         adminSupabase,
         authHeader,
       });
-      if (!authenticatedUser.ok) {
+      if (authenticatedUser.ok === false) {
         return jsonResponse(authenticatedUser.body, authenticatedUser.status);
       }
 
-      const entitlementAccess = await assertActiveRevenueCatEntitlement({
-        userId: authenticatedUser.user.id,
-      });
-      if (!entitlementAccess.ok) {
-        return jsonResponse(entitlementAccess.body, entitlementAccess.status);
-      }
+      // Free scans use image enrichment too; the per-user rate limit applies.
       authenticatedUserId = authenticatedUser.user.id;
     }
 

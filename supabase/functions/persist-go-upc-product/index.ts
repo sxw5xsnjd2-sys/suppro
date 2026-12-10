@@ -338,6 +338,7 @@ function getVerificationStatusRank(value: unknown) {
     case "open_food_facts_unverified":
     case "ean_search_unverified":
     case "go_upc_unverified":
+    case "healthcare_api_unverified":
       return 10;
     case "dsld_verified":
       return 80;
@@ -360,6 +361,9 @@ function getProvisionalBaseSource(source: string) {
   ) {
     return "open_food_facts";
   }
+  if (source === "healthcare_api" || source === "healthcare_api_plus_openai") {
+    return "healthcare_api";
+  }
   return "go_upc";
 }
 
@@ -371,6 +375,9 @@ function getProvisionalVerificationStatus(source: string) {
   if (baseSource === "open_food_facts") {
     return "open_food_facts_unverified";
   }
+  if (baseSource === "healthcare_api") {
+    return "healthcare_api_unverified";
+  }
   return "go_upc_unverified";
 }
 
@@ -379,7 +386,8 @@ function isProvisionalVerificationStatus(value: unknown) {
   return (
     status === "go_upc_unverified" ||
     status === "ean_search_unverified" ||
-    status === "open_food_facts_unverified"
+    status === "open_food_facts_unverified" ||
+    status === "healthcare_api_unverified"
   );
 }
 
@@ -792,6 +800,8 @@ Deno.serve(async (request) => {
     ? "open_food_facts_plus_openai"
     : requestedSource === "go_upc_plus_openai"
     ? "go_upc_plus_openai"
+    : requestedSource === "healthcare_api"
+    ? "healthcare_api"
     : "go_upc";
   const isProvisionalSource = source !== "dsld";
   const provisionalBaseSource = getProvisionalBaseSource(source);
@@ -939,7 +949,8 @@ Deno.serve(async (request) => {
       existingNameSource !== "ean_search" &&
       existingNameSource !== "ean_search_plus_openai" &&
       existingNameSource !== "open_food_facts" &&
-      existingNameSource !== "open_food_facts_plus_openai";
+      existingNameSource !== "open_food_facts_plus_openai" &&
+      existingNameSource !== "healthcare_api";
 
     const verificationStatus = shouldPreserveHigherQualityExisting
       ? existingVerificationStatus || "verified"

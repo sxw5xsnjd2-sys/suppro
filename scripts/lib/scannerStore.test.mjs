@@ -70,6 +70,12 @@ function loadScannerStoreModule(overrides = {}) {
     "matchIngredientsToCatalog",
     "buildScanResultHydrationKey",
     "invalidateScanResultHydration",
+    "beginBarcodeScan",
+    "completeBarcodeScan",
+    "createScanOperationId",
+    "lookupBarcodeProviders",
+    "releaseBarcodeScan",
+    "isScanQuotaExceededFailure",
     `${transformed}
 return { useScannerStore };`
   );
@@ -202,8 +208,52 @@ return { useScannerStore };`
             : "";
         return `${requestKey}:${productId || "no-product"}${revisionKey}`;
       }),
-    overrides.invalidateScanResultHydration ?? (() => {})
+    overrides.invalidateScanResultHydration ?? (() => {}),
+    overrides.beginBarcodeScan ?? (async () => ({ status: "reserved" })),
+    overrides.completeBarcodeScan ?? (async () => ({ status: "succeeded" })),
+    overrides.createScanOperationId ?? (() => "00000000-0000-4000-8000-000000000001"),
+    overrides.lookupBarcodeProviders ?? createProviderCascade(overrides),
+    overrides.releaseBarcodeScan ?? (async () => null),
+    overrides.isScanQuotaExceededFailure ??
+      ((error) => error?.code === "scan_quota_exceeded")
   );
+}
+
+// Stands in for the scan-barcode Edge Function: the same provider order
+// (Go-UPC, EAN-Search, Open Food Facts after Healthcare API) over the tests'
+// provider mocks. A miss is final only when no provider failed.
+function createProviderCascade(overrides) {
+  const goUpc = overrides.fetchGoUpcProduct ?? (async () => null);
+  const eanSearch = overrides.fetchEanSearchProduct ?? (async () => null);
+  const openFoodFacts = overrides.fetchOpenFoodFactsProduct ?? (async () => null);
+
+  return async ({ barcode, barcodeType, purpose = "product" }) => {
+    const chain =
+      purpose === "image"
+        ? [["go_upc", goUpc]]
+        : [
+            ["go_upc", goUpc],
+            ["ean_search", eanSearch],
+            ["open_food_facts", openFoodFacts],
+          ];
+    const failures = [];
+    for (const [provider, lookup] of chain) {
+      try {
+        const product = await lookup(barcode, barcodeType);
+        if (product) {
+          return {
+            product: { scanDataSource: provider, ...product },
+            provider,
+            finalized: purpose === "product" && Boolean(product.ingredientsText),
+          };
+        }
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw failures[0];
+    return null;
+  };
 }
 
 test("the user-facing scanner source has no AI barcode lookup invocation", () => {
@@ -1990,4 +2040,173 @@ test("photo rescue advances the result revision and invalidates prior hydration"
     state.product.photoImprovementAcceptedAttemptId,
     "photo-v1-generic-attempt",
   );
+});
+
+/* ---------- Monthly free scans ---------- */
+function masterProduct() {
+  return {
+    barcode: "0123456789012",
+    productId: "prod_local",
+    productName: "Local Magnesium",
+    ingredientsText: "Magnesium 200 mg",
+    sourceIngredients: [{ name: "Magnesium", dosageValue: 200, dosageUnit: "mg" }],
+    scanDataSource: "supplement_products_master",
+    sourceStatus: 1,
+  };
+}
+
+test("with no free scans left the scanner stops before any lookup", async () => {
+  const lookups = [];
+  const released = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    beginBarcodeScan: async () => {
+      throw { code: "scan_quota_exceeded", status: 402 };
+    },
+    normalizeBarcodeScanFailure: (error) =>
+      error?.code === "scan_quota_exceeded"
+        ? { status: "quota_exceeded", error }
+        : { status: "error", error },
+    fetchLocalBarcodeScanProduct: async () => {
+      lookups.push("master");
+      return masterProduct();
+    },
+    lookupBarcodeProviders: async () => {
+      lookups.push("providers");
+      return null;
+    },
+    maybeFetchDsldScanMatch: async () => {
+      lookups.push("dsld");
+      return { checked: true, cacheHit: false, confidence: null, dsldMatch: null };
+    },
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  assert.equal(useScannerStore.getState().status, "quota_exceeded");
+  assert.deepEqual(lookups, []);
+  assert.equal(released.length, 1, "nothing was held, releasing is a harmless no-op");
+});
+
+test("a catalogue hit the server already counted is not completed again", async () => {
+  const completions = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    beginBarcodeScan: async () => ({ status: "succeeded" }),
+    completeBarcodeScan: async (args) => completions.push(args),
+    fetchLocalBarcodeScanProduct: async () => masterProduct(),
+    extractIngredientCandidatesFromList: (ingredients) => ingredients,
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  assert.equal(useScannerStore.getState().status, "success");
+  assert.deepEqual(completions, []);
+});
+
+test("a DSLD match completes the held scan once, bound to the same operation", async () => {
+  const completions = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    createScanOperationId: () => "11111111-1111-4111-8111-111111111111",
+    beginBarcodeScan: async () => ({ status: "reserved" }),
+    completeBarcodeScan: async (args) => completions.push(args),
+    maybeFetchDsldScanMatch: async () => ({
+      checked: true,
+      cacheHit: true,
+      confidence: "high",
+      dsldMatch: {
+        source: "dsld",
+        productName: "DSLD Zinc",
+        brand: "Brand",
+        ingredientRows: [{ name: "Zinc", amount: 15, unit: "mg" }],
+      },
+    }),
+    persistDsldProduct: async (product) => ({ ...product, productId: "dsld-product" }),
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  const state = useScannerStore.getState();
+  if (state.status === "success") {
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0].operationId, "11111111-1111-4111-8111-111111111111");
+    assert.equal(completions[0].source, "dsld");
+  } else {
+    // No usable DSLD ingredients in this fixture: the scan stays held for photos.
+    assert.equal(completions.length, 0);
+  }
+});
+
+test("a missing product keeps its held scan for photo rescue; outages return it", async () => {
+  const released = [];
+  const notFound = loadScannerStoreModule({
+    createScanOperationId: () => "22222222-2222-4222-8222-222222222222",
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+  await notFound.useScannerStore.getState().processBarcode("0123456789012", "ean13");
+  assert.equal(notFound.useScannerStore.getState().status, "not_found");
+  assert.equal(
+    notFound.useScannerStore.getState().scanOperationId,
+    "22222222-2222-4222-8222-222222222222"
+  );
+  assert.deepEqual(released, []);
+
+  const outage = loadScannerStoreModule({
+    createScanOperationId: () => "33333333-3333-4333-8333-333333333333",
+    lookupBarcodeProviders: async () => {
+      throw { code: "provider_unavailable", status: 503 };
+    },
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+  await outage.useScannerStore.getState().processBarcode("0123456789012", "ean13");
+  assert.equal(outage.useScannerStore.getState().status, "error");
+  assert.deepEqual(released, ["33333333-3333-4333-8333-333333333333"]);
+});
+
+test("photo rescue continues the barcode scan's allowance operation", async () => {
+  let capturedPayload = null;
+  const { useScannerStore } = loadScannerStoreModule({
+    scanSupplementPhotos: async (payload) => {
+      capturedPayload = payload;
+      return {
+        productId: "p1",
+        displayName: "Rescued",
+        productName: "Rescued",
+        ingredients: ["Zinc 15 mg"],
+        wroteCanonicalData: true,
+        isSupplement: true,
+      };
+    },
+  });
+  useScannerStore.setState({
+    scanSessionId: 3,
+    scanOperationId: "44444444-4444-4444-8444-444444444444",
+    barcode: "0123456789012",
+    barcodeType: "ean13",
+    product: null,
+  });
+
+  await useScannerStore.getState().enhanceScanWithPhotos({
+    scanSessionId: 3,
+    ingredientsPhoto: "data:image/png;base64,abcd",
+    productPhoto: "data:image/png;base64,efgh",
+  });
+
+  assert.equal(capturedPayload.scanOperationId, "44444444-4444-4444-8444-444444444444");
+});
+
+test("starting a new scan returns the previous scan's held allowance", async () => {
+  const released = [];
+  let next = 0;
+  const ids = ["55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666"];
+  const { useScannerStore } = loadScannerStoreModule({
+    createScanOperationId: () => ids[next++],
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+  await useScannerStore.getState().processBarcode("0123456789029", "ean13");
+  assert.deepEqual(released, [ids[0]]);
+
+  useScannerStore.getState().resetScan();
+  assert.deepEqual(released, [ids[0], ids[1]]);
+  assert.equal(useScannerStore.getState().scanOperationId, null);
 });

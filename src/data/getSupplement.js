@@ -15,6 +15,7 @@ import {
   buildSupplementReferenceItems,
 } from "./buildLinkedSupplementPayload";
 import { fetchIngredientMatchCatalog } from "./getIngredientMatchCatalog";
+import { fetchSupplementEvidenceById } from "./premiumContentApi";
 import { logScanTiming } from "@/features/scanner/scanTiming";
 
 function trimString(value) {
@@ -262,6 +263,9 @@ function attachSupplementReferenceItems(row) {
   };
 }
 
+// Free columns only. Detailed evidence (supplements.evidence and every
+// supplement_benefits row) is Premium and comes from premium-content when a
+// caller passes includeEvidence (see mergePremiumEvidence).
 const SUPPLEMENT_SELECT = `
   id,
   name,
@@ -273,15 +277,37 @@ const SUPPLEMENT_SELECT = `
   side_effects,
   risks_and_interactions,
   who_might_benefit,
-  evidence,
   evidence_score,
   recommended_dose_status,
   recommended_dose_json,
-  dose_scoring_profile_json,
-  supplement_benefits (
-    *
-  )
+  dose_scoring_profile_json
 `;
+
+// Adds evidence and benefit rows to supplement rows for Premium members. If
+// the server refuses (not Premium) or is unreachable, rows stay free-only.
+async function mergePremiumEvidence(rows, includeEvidence) {
+  if (!includeEvidence || !rows?.length) return rows;
+  try {
+    const evidenceById = await fetchSupplementEvidenceById(
+      rows.map((row) => row?.id)
+    );
+    return rows.map((row) => {
+      const evidence = evidenceById.get(row?.id);
+      return evidence
+        ? {
+            ...row,
+            evidence: evidence.evidence ?? null,
+            supplement_benefits: Array.isArray(evidence.supplement_benefits)
+              ? evidence.supplement_benefits
+              : [],
+          }
+        : row;
+    });
+  } catch (error) {
+    console.warn("Failed to load Premium evidence", error?.code ?? error);
+    return rows;
+  }
+}
 
 const PRODUCT_ACTIVE_INGREDIENTS_SELECT = `
   canonical_supplement_id,
@@ -325,7 +351,12 @@ async function getOffProductBarcode(productId, scanRequestId) {
 
 export async function getSupplementsByIds(
   ids,
-  { scanRequestId, query = "supplements_by_ids", telemetry } = {},
+  {
+    scanRequestId,
+    query = "supplements_by_ids",
+    telemetry,
+    includeEvidence = false,
+  } = {},
 ) {
   const cleanIds = Array.from(
     new Set((ids ?? []).map((id) => trimString(id)).filter(Boolean))
@@ -357,7 +388,8 @@ export async function getSupplementsByIds(
     query,
     rowCount: data?.length ?? 0,
   });
-  return (data ?? []).map((row) => ({
+  const rows = await mergePremiumEvidence(data ?? [], includeEvidence);
+  return rows.map((row) => ({
     ...attachSupplementReferenceItems(row),
     verified: row?.status === "approved",
     catalogType: CATALOG_TYPES.ACTIVE_INGREDIENT,
@@ -366,7 +398,7 @@ export async function getSupplementsByIds(
 
 async function loadSupplementProductIngredientSets(
   catalogId,
-  { scanRequestId, telemetry } = {},
+  { scanRequestId, telemetry, includeEvidence = false } = {},
 ) {
   const productId = getCatalogEntityId(catalogId);
   if (!productId) {
@@ -414,6 +446,7 @@ async function loadSupplementProductIngredientSets(
       scanRequestId,
       query: "linked_supplements_by_ids",
       telemetry,
+      includeEvidence,
     },
   );
   const supplementNameById = new Map(
@@ -443,7 +476,7 @@ async function loadSupplementProductIngredientSets(
 
 async function loadMasterJsonIngredientSets(
   activeIngredientsJson,
-  { scanRequestId } = {},
+  { scanRequestId, includeEvidence = false } = {},
 ) {
   if (
     !Array.isArray(activeIngredientsJson) ||
@@ -492,6 +525,7 @@ async function loadMasterJsonIngredientSets(
     {
       scanRequestId,
       query: "fallback_linked_supplements_by_ids",
+      includeEvidence,
     },
   );
 
@@ -520,7 +554,7 @@ export async function getSupplementProductLinkedIngredients(
   return linkedIngredients;
 }
 
-async function getActiveIngredientById(catalogId) {
+async function getActiveIngredientById(catalogId, { includeEvidence = false } = {}) {
   const cleanId = getCatalogEntityId(catalogId);
   if (!cleanId) {
     return null;
@@ -542,9 +576,10 @@ async function getActiveIngredientById(catalogId) {
     return null;
   }
 
+  const [row] = await mergePremiumEvidence([data], includeEvidence);
   return {
-    ...attachSupplementReferenceItems(data),
-    verified: data?.status === "approved",
+    ...attachSupplementReferenceItems(row),
+    verified: row?.status === "approved",
     catalogType: CATALOG_TYPES.ACTIVE_INGREDIENT,
   };
 }
@@ -552,7 +587,7 @@ async function getActiveIngredientById(catalogId) {
 async function getSupplementProductById(
   catalogId,
   fallbackName,
-  { scanRequestId } = {},
+  { scanRequestId, includeEvidence = false } = {},
 ) {
   const productId = getCatalogEntityId(catalogId);
   if (!productId) {
@@ -584,7 +619,10 @@ async function getSupplementProductById(
   }
 
   let { activeIngredients, linkedIngredients, supplementRows } =
-    await loadSupplementProductIngredientSets(catalogId, { scanRequestId });
+    await loadSupplementProductIngredientSets(catalogId, {
+      scanRequestId,
+      includeEvidence,
+    });
   if (
     activeIngredients.length === 0 &&
     linkedIngredients.length === 0 &&
@@ -594,6 +632,7 @@ async function getSupplementProductById(
     ({ activeIngredients, linkedIngredients, supplementRows } =
       await loadMasterJsonIngredientSets(data.active_ingredients_json, {
         scanRequestId,
+        includeEvidence,
       }));
   }
 
@@ -681,5 +720,5 @@ export async function getSupplementById(
     return getSupplementProductById(supplementId, fallbackName, options);
   }
 
-  return getActiveIngredientById(supplementId);
+  return getActiveIngredientById(supplementId, options);
 }

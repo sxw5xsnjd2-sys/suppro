@@ -6,6 +6,7 @@ function createAsyncStorage(initialEntries = {}) {
   const data = new Map(Object.entries(initialEntries));
 
   return {
+    data,
     async getItem(key) {
       return data.has(key) ? data.get(key) : null;
     },
@@ -18,10 +19,18 @@ function createAsyncStorage(initialEntries = {}) {
   };
 }
 
+const USER_ID = "user-1";
+const REAL_SESSION = { user: { id: USER_ID, is_anonymous: false } };
+const COMPLETE_PROFILE = { name: "Sam", age: 34 };
+const COMPLETE_PUBLIC_PROFILE = { username: "sam_takes_zinc" };
+
 function loadOnboardingModule({
   asyncStorage,
-  session,
+  session = null,
   accountSetupCompletion = null,
+  profile = COMPLETE_PROFILE,
+  publicProfile = COMPLETE_PUBLIC_PROFILE,
+  profileError = null,
 }) {
   const source = readFileSync(
     new URL("../../src/lib/onboarding.js", import.meta.url),
@@ -50,15 +59,25 @@ function loadOnboardingModule({
     `${transformed}
 return {
   ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY,
-  ONBOARDING_RATING_COMPLETED_STORAGE_KEY,
-  ONBOARDING_REFERRAL_SOURCE_STORAGE_KEY,
+  ONBOARDING_GATE_STATES,
+  ONBOARDING_INTRO_COMPLETED_STORAGE_KEY,
+  QUESTIONNAIRE_STORAGE_KEY,
   SIGNUP_COMPLETED_STORAGE_KEY,
+  getMissingProfileFields,
   getOnboardingGateState,
-  resolvePostAppleHealthOnboardingHref,
+  markOnboardingAppleHealthOffered,
+  markOnboardingIntroComplete,
+  normalizeProfileAge,
   resolveLoggedOutOnboardingGateState,
-  shouldRouteThroughOnboardingRatingStep,
+  resolveSignedInOnboardingGateState,
 };`
   );
+
+  const rowsByTable = {
+    account_setup_completions: { data: accountSetupCompletion, error: null },
+    profiles: { data: profile, error: profileError },
+    public_profiles: { data: publicProfile, error: null },
+  };
 
   return factory(
     asyncStorage,
@@ -68,14 +87,14 @@ return {
           return { data: { session } };
         },
       },
-      from() {
+      from(table) {
         return {
           select() {
             return {
               eq() {
                 return {
                   async maybeSingle() {
-                    return { data: accountSetupCompletion, error: null };
+                    return rowsByTable[table] ?? { data: null, error: null };
                   },
                 };
               },
@@ -94,547 +113,203 @@ return {
   );
 }
 
-test("returning signed-out users resolve to login even without questionnaire data", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.signupCompleted.v1": "true",
-  });
+const COMPLETED_ACCOUNT = { user_id: USER_ID, completed_at: "2026-11-01T00:00:00.000Z" };
 
-  const { getOnboardingGateState, resolveLoggedOutOnboardingGateState } =
-    loadOnboardingModule({
-      asyncStorage,
-      session: null,
+/* ---------- Signed out ---------- */
+test("a fresh install starts with the short introduction", async () => {
+  const onboarding = loadOnboardingModule({ asyncStorage: createAsyncStorage() });
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_intro");
+});
+
+test("after the introduction the next step is creating an account, with no purchase step", async () => {
+  const asyncStorage = createAsyncStorage();
+  const onboarding = loadOnboardingModule({ asyncStorage });
+  await onboarding.markOnboardingIntroComplete();
+
+  const stored = JSON.parse(asyncStorage.data.get(onboarding.ONBOARDING_INTRO_COMPLETED_STORAGE_KEY));
+  assert.equal(stored.educationalNoticeAccepted, true);
+  assert.equal(stored.version, 2);
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_signup");
+});
+
+test("a device part-way through the former questionnaire flow goes straight to sign-up", async () => {
+  const asyncStorage = createAsyncStorage({
+    "suppro.onboarding.questionnaire.v1": JSON.stringify({ completedAt: "2026-10-01T00:00:00.000Z" }),
+  });
+  const onboarding = loadOnboardingModule({ asyncStorage });
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_signup");
+});
+
+test("returning signed-out devices go to log in, never back through the introduction", async () => {
+  const asyncStorage = createAsyncStorage({ "suppro.onboarding.signupCompleted.v1": "true" });
+  const onboarding = loadOnboardingModule({ asyncStorage });
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_login");
+});
+
+test("anonymous and unfinished sessions stay outside the app", async () => {
+  for (const [session, accountSetupCompletion] of [
+    [{ user: { id: USER_ID, is_anonymous: true } }, COMPLETED_ACCOUNT],
+    [REAL_SESSION, null],
+  ]) {
+    const onboarding = loadOnboardingModule({
+      asyncStorage: createAsyncStorage(),
+      session,
+      accountSetupCompletion,
     });
-
-  assert.equal(
-    resolveLoggedOutOnboardingGateState({
-      hasCompletedQuestionnaire: false,
-      signupCompleted: true,
-      hasCompletedOnboardingRating: false,
-      hasCompletedOnboardingAppleHealth: false,
-      hasCompletedOnboardingPremium: false,
-    }),
-    "needs_login"
-  );
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_login");
-  });
+    assert.notEqual(await onboarding.getOnboardingGateState(), "complete");
+  }
 });
 
-test("first-run with no session and no questionnaire answers stays on questions", async () => {
-  const asyncStorage = createAsyncStorage();
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_questions");
-  });
-});
-
-test("questionnaire-complete first-run without Apple Health step stays on Apple Health onboarding", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_apple_health");
-  });
-});
-
-test("questionnaire-complete first-run routes to rating before paywall", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_rating");
-  });
-});
-
-test("rating completion routes first-run onboarding to Apple Health before paywall", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_apple_health");
-  });
-});
-
-test("rating completion on Android skips Apple Health and goes to referral source", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState({
-      requiresAppleHealthStep: false,
-    });
-    assert.equal(gateState, "needs_referral_source");
-  });
-});
-
-test("skipping Apple Health still reaches referral source", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-    "suppro.onboarding.appleHealthCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_referral_source");
-  });
-});
-
-test("accepting or denying Apple Health still reaches referral source", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-    "suppro.onboarding.appleHealthCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_referral_source");
-  });
-});
-
-test("referral source completion routes first-run onboarding to paywall", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-    "suppro.onboarding.appleHealthCompleted.v1": "true",
-    "suppro.onboarding.referralSource.v1": JSON.stringify({
-      source: "App Store",
-      completedAt: "2026-05-06T10:05:00.000Z",
-    }),
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_paywall");
-  });
-});
-
-test("Apple Health step routes to referral source next", () => {
-  const { resolvePostAppleHealthOnboardingHref } = loadOnboardingModule({
+/* ---------- Signed in ---------- */
+test("a new account is asked only for the missing profile details", async () => {
+  const onboarding = loadOnboardingModule({
     asyncStorage: createAsyncStorage(),
-    session: null,
+    session: REAL_SESSION,
+    accountSetupCompletion: COMPLETED_ACCOUNT,
+    profile: { name: "Sam", age: null },
+    publicProfile: null,
   });
-
-  assert.equal(
-    resolvePostAppleHealthOnboardingHref({ mode: "first_run" }),
-    "/onboarding?mode=first_run&step=referral-source"
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_profile");
+  assert.deepEqual(
+    onboarding.getMissingProfileFields({ profile: { name: "Sam", age: null }, publicProfile: null }),
+    ["age", "username"]
   );
 });
 
-test("Apple Health skipped does not mark signup complete or premium complete in screen code", () => {
-  const source = readFileSync(
-    new URL("../../src/features/onboarding/OnboardingAppleHealthScreen.jsx", import.meta.url),
-    "utf8"
-  );
-
-  assert.equal(source.includes("SIGNUP_COMPLETED_STORAGE_KEY"), false);
-  assert.equal(source.includes("markOnboardingPremiumComplete"), false);
-  assert.equal(source.includes("/login?mode=create"), false);
-  assert.equal(source.includes("/login?mode=login"), false);
-});
-
-test("Apple Health screen stays lightweight and routes directly to referral source", () => {
-  const source = readFileSync(
-    new URL("../../src/features/onboarding/OnboardingAppleHealthScreen.jsx", import.meta.url),
-    "utf8"
-  );
-
-  assert.equal(
-    source.includes('"/onboarding?mode=first_run&step=referral-source"'),
-    true
-  );
-  assert.equal(source.includes("useAppleHealthConnection"), false);
-  assert.equal(source.includes("useLocalSearchParams"), false);
-  assert.equal(source.includes("react-native-health"), false);
-  assert.equal(source.includes("apple-health-logo.png"), false);
-});
-
-test("book offer does not complete premium onboarding", () => {
-  const source = readFileSync(
-    new URL("../../src/features/onboarding/OnboardingBookOfferScreen.jsx", import.meta.url),
-    "utf8"
-  );
-
-  assert.equal(source.includes("markOnboardingPremiumComplete"), false);
-  assert.equal(source.includes("ONBOARDING_PREMIUM_COMPLETED_STORAGE_KEY"), false);
-});
-
-test("referral source screen does not complete premium onboarding", () => {
-  const source = readFileSync(
-    new URL("../../src/features/onboarding/OnboardingReferralSourceScreen.jsx", import.meta.url),
-    "utf8"
-  );
-
-  assert.equal(source.includes("markOnboardingPremiumComplete"), false);
-  assert.equal(source.includes("ONBOARDING_PREMIUM_COMPLETED_STORAGE_KEY"), false);
-  assert.equal(source.includes('label={isSubmitting ? "Saving..." : "Continue"}'), false);
-  assert.equal(source.includes('router.replace("/onboarding?mode=first_run&step=paywall")'), true);
-});
-
-test("needs paywall gate only allows paywall and book offer onboarding steps", () => {
-  const source = readFileSync(
-    new URL("../../app/_layout.jsx", import.meta.url),
-    "utf8"
-  );
-
-  assert.equal(
-    source.includes(
-      '(stepParam === "paywall" || stepParam === "book-offer")'
-    ),
-    true
-  );
-  assert.equal(
-    source.includes(
-      'effectiveGateState === "needs_paywall") {\n      return (\n        (isOnboardingRoute'
-    ),
-    false
+test("an existing member who only lacks a username is asked for just that", () => {
+  const onboarding = loadOnboardingModule({ asyncStorage: createAsyncStorage() });
+  assert.deepEqual(
+    onboarding.getMissingProfileFields({ profile: COMPLETE_PROFILE, publicProfile: null }),
+    ["username"]
   );
 });
 
-test("Android screen modules gate Apple Health at the actual render and call sites", () => {
-  const onboardingSource = readFileSync(
-    new URL("../../app/onboarding.jsx", import.meta.url),
-    "utf8"
-  );
-  const healthContentSource = readFileSync(
-    new URL(
-      "../../features/health/components/HealthContent.jsx",
-      import.meta.url
-    ),
-    "utf8"
-  );
-  const settingsSource = readFileSync(
-    new URL("../../app/(modals)/modal/settings.jsx", import.meta.url),
-    "utf8"
-  );
-  const connectionsSource = readFileSync(
-    new URL("../../app/(modals)/modal/connections.jsx", import.meta.url),
-    "utf8"
-  );
-  const loginSource = readFileSync(
-    new URL("../../app/login.jsx", import.meta.url),
-    "utf8"
-  );
-
-  assert.equal(
-    onboardingSource.includes('if (stepParam === "apple-health") {'),
-    true
-  );
-  assert.equal(
-    onboardingSource.includes("if (!IS_APPLE_HEALTH_SUPPORTED_PLATFORM) {"),
-    true
-  );
-  assert.equal(
-    onboardingSource.includes(
-      'const OnboardingAppleHealthScreen =\n      require("@src/features/onboarding/OnboardingAppleHealthScreen").default;'
-    ),
-    true
-  );
-
-  assert.equal(healthContentSource.includes("useAppleHealthConnection"), false);
-  assert.equal(healthContentSource.includes("AppleHealthPill"), false);
-  assert.equal(
-    healthContentSource.includes('import { IOSHealthConnectionCta }'),
-    false
-  );
-  assert.equal(
-    healthContentSource.includes("IS_APPLE_HEALTH_SUPPORTED_PLATFORM ?"),
-    true
-  );
-
-  assert.equal(settingsSource.includes("useAppleHealthConnection"), false);
-  assert.equal(
-    settingsSource.includes('import { IOSSettingsAppleHealthCard }'),
-    false
-  );
-  assert.equal(settingsSource.includes("Manage Apple Health"), false);
-  assert.equal(settingsSource.includes("Connect Apple Health"), false);
-
-  assert.equal(connectionsSource.includes("useAppleHealthConnection"), false);
-  assert.equal(connectionsSource.includes("Manage Apple Health"), false);
-  assert.equal(connectionsSource.includes("Connect Apple Health"), false);
-
-  assert.equal(
-    loginSource.includes(
-      'import { syncAppleHealthAfterAuthentication } from "@/features/health/useAppleHealthConnection";'
-    ),
-    false
-  );
-  assert.equal(
-    loginSource.includes('if (IS_APPLE_HEALTH_SUPPORTED_PLATFORM) {'),
-    true
-  );
-  assert.equal(
-    loginSource.includes(
-      'const { syncAppleHealthAfterAuthentication } = require('
-    ),
-    true
-  );
-});
-
-test("root layout limits the blocking loading overlay to blocking handoffs", () => {
-  const source = readFileSync(
-    new URL("../../app/_layout.jsx", import.meta.url),
-    "utf8"
-  );
-
-  assert.equal(source.includes("getNavigationHandoff"), true);
-  assert.equal(source.includes("subscribeNavigationHandoff"), true);
-  assert.equal(source.includes("clearNavigationHandoff"), true);
-  assert.equal(
-    source.includes("const ONBOARDING_PAYWALL_TRANSITION_GATE_STATES = new Set(["),
-    true
-  );
-  assert.equal(source.includes("isOnboardingPaywallRoute &&"), true);
-  assert.equal(
-    source.includes(
-      "ONBOARDING_PAYWALL_TRANSITION_GATE_STATES.has(effectiveGateState)"
-    ),
-    true
-  );
-  assert.equal(
-    source.includes("const shouldShowGateOverlay = activeNavigationHandoff?.blocking === true;"),
-    true
-  );
-  assert.equal(source.includes("const isRedirectingToAllowedRoute = useMemo(() => {"), false);
-  assert.equal(source.includes("shouldAllowDirectOnboardingHandoffRoute"), true);
-});
-
-test("paywall-complete first-run without account stays on create-account", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-    "suppro.onboarding.appleHealthCompleted.v1": "true",
-    "suppro.onboarding.referralSource.v1": JSON.stringify({
-      source: "App Store",
-      completedAt: "2026-05-06T10:05:00.000Z",
-    }),
-    "suppro.onboarding.premiumCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_signup");
-  });
-});
-
-test("anonymous Supabase sessions resolve as signed-out guests, not complete accounts", async () => {
+test("iOS offers Apple Health once per account, then opens the free app", async () => {
   const asyncStorage = createAsyncStorage();
-
-  const { getOnboardingGateState } = loadOnboardingModule({
+  const onboarding = loadOnboardingModule({
     asyncStorage,
-    session: {
-      user: {
-        id: "anon-user",
-        is_anonymous: true,
-      },
-    },
+    session: REAL_SESSION,
+    accountSetupCompletion: COMPLETED_ACCOUNT,
   });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_questions");
-  });
+  assert.equal(
+    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true }),
+    "needs_apple_health"
+  );
+  await onboarding.markOnboardingAppleHealthOffered(USER_ID);
+  assert.equal(
+    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true }),
+    "complete"
+  );
 });
 
-test("real non-anonymous sessions without account completion cannot enter authenticated tabs", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.ratingCompleted.v1": "true",
-    "suppro.onboarding.appleHealthCompleted.v1": "true",
-    "suppro.onboarding.referralSource.v1": JSON.stringify({
-      source: "App Store",
-      completedAt: "2026-05-06T10:05:00.000Z",
-    }),
-    "suppro.onboarding.premiumCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: {
-      user: {
-        id: "real-user",
-        is_anonymous: false,
-      },
-    },
-    accountSetupCompletion: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_signup");
-  });
-});
-
-test("returning users do not see the onboarding rating step", async () => {
-  const asyncStorage = createAsyncStorage({
-    "suppro.onboarding.questionnaire.v1": JSON.stringify({
-      completedAt: "2026-05-06T10:00:00.000Z",
-    }),
-    "suppro.onboarding.signupCompleted.v1": "true",
-  });
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_login");
-  });
-});
-
-test("rejected OAuth login-mode sessions remain outside authenticated tabs", async () => {
-  const asyncStorage = createAsyncStorage();
-
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: {
-      user: {
-        id: "oauth-user",
-        is_anonymous: false,
-      },
-    },
-    accountSetupCompletion: null,
-  });
-
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "needs_questions");
-  });
-});
-
-test("retake questionnaire does not trigger the rating step", () => {
-  const { shouldRouteThroughOnboardingRatingStep } = loadOnboardingModule({
+test("Android never shows the Apple Health step", async () => {
+  const onboarding = loadOnboardingModule({
     asyncStorage: createAsyncStorage(),
-    session: null,
+    session: REAL_SESSION,
+    accountSetupCompletion: COMPLETED_ACCOUNT,
   });
-
   assert.equal(
-    shouldRouteThroughOnboardingRatingStep({
-      mode: "retake",
-      origin: null,
-      signupCompleted: false,
-      hasCompletedOnboardingRating: false,
-    }),
-    false
+    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: false }),
+    "complete"
   );
 });
 
-test("app-origin paywall does not go through the rating step", () => {
-  const { shouldRouteThroughOnboardingRatingStep } = loadOnboardingModule({
+test("members who already finished the old onboarding on this device aren't asked about Apple Health again", async () => {
+  const onboarding = loadOnboardingModule({
+    asyncStorage: createAsyncStorage({ "suppro.onboarding.appleHealthCompleted.v1": "true" }),
+    session: REAL_SESSION,
+    accountSetupCompletion: COMPLETED_ACCOUNT,
+  });
+  assert.equal(
+    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true }),
+    "complete"
+  );
+});
+
+test("a profile that can't be checked doesn't lock the member out", async () => {
+  const onboarding = loadOnboardingModule({
     asyncStorage: createAsyncStorage(),
-    session: null,
+    session: REAL_SESSION,
+    accountSetupCompletion: COMPLETED_ACCOUNT,
+    profileError: { code: "network" },
   });
-
-  assert.equal(
-    shouldRouteThroughOnboardingRatingStep({
-      mode: "first_run",
-      origin: "app",
-      signupCompleted: false,
-      hasCompletedOnboardingRating: false,
-    }),
-    false
-  );
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.equal(
+      await onboarding.getOnboardingGateState({ requiresAppleHealthStep: false }),
+      "complete"
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
-test("real non-anonymous sessions with account completion can enter authenticated tabs", async () => {
-  const asyncStorage = createAsyncStorage();
+test("ages follow the adults-only policy and are never guessed", () => {
+  const onboarding = loadOnboardingModule({ asyncStorage: createAsyncStorage() });
+  assert.equal(onboarding.normalizeProfileAge("34"), 34);
+  assert.equal(onboarding.normalizeProfileAge("18"), 18);
+  for (const value of ["17", "121", "25-34", "", "3a", null]) {
+    assert.equal(onboarding.normalizeProfileAge(value), null, String(value));
+  }
+});
 
-  const { getOnboardingGateState } = loadOnboardingModule({
-    asyncStorage,
-    session: {
-      user: {
-        id: "real-user",
-        is_anonymous: false,
-      },
-    },
-    accountSetupCompletion: {
-      user_id: "real-user",
-      completed_at: "2026-05-06T10:00:00.000Z",
-    },
-  });
+/* ---------- Screens and routing ---------- */
+function source(path) {
+  return readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+}
 
-  await assert.doesNotReject(async () => {
-    const gateState = await getOnboardingGateState();
-    assert.equal(gateState, "complete");
-  });
+test("first-run onboarding is the slides and notice; the long questionnaire is retake-only", () => {
+  const questionnaire = source("src/features/onboarding/QuestionnaireScreen.jsx");
+  assert.match(
+    questionnaire,
+    /const SHORT_INTRO_STEP_KEYS = \[\s*"landing",\s*"insightStacks",\s*"insightSafety",\s*"consent",\s*\];/u
+  );
+  assert.match(questionnaire, /if \(mode === "first_run"\) return SHORT_INTRO_STEP_KEYS;/u);
+  assert.match(questionnaire, /await markOnboardingIntroComplete\(\);/u);
+  assert.doesNotMatch(questionnaire, /step=paywall|step=rating|referral-source/u);
+});
+
+test("onboarding routes have no rating, referral, book-offer or purchase steps", () => {
+  const onboardingRoute = source("app/onboarding.jsx");
+  assert.doesNotMatch(onboardingRoute, /OnboardingRatingScreen|OnboardingReferralSourceScreen|OnboardingBookOfferScreen/u);
+  assert.match(onboardingRoute, /if \(stepParam === "paywall" && originParam === "app"\)/u);
+  assert.match(onboardingRoute, /if \(stepParam === "apple-health" && IS_APPLE_HEALTH_SUPPORTED_PLATFORM\)/u);
+  assert.match(onboardingRoute, /<Redirect href="\/" \/>/u);
+
+  const layout = source("app/_layout.jsx");
+  assert.doesNotMatch(layout, /needs_paywall|needs_rating|needs_referral_source|needs_questions/u);
+  assert.match(layout, /\[ONBOARDING_GATE_STATES\.NEEDS_PROFILE\]:\s*"\/onboarding\?mode=first_run&step=profile"/u);
+
+  const login = source("app/login.jsx");
+  assert.doesNotMatch(login, /step=paywall|referral-source|hasCompletedOnboardingPremium/u);
+});
+
+test("the Apple Health step can be skipped and finishes onboarding either way", () => {
+  const appleHealth = source("src/features/onboarding/OnboardingAppleHealthScreen.jsx");
+  assert.match(appleHealth, /accessibilityLabel="Not now"/u);
+  assert.match(appleHealth, /markOnboardingAppleHealthOffered\(/u);
+  assert.match(appleHealth, /router\.replace\("\/"\)/u);
+  assert.doesNotMatch(appleHealth, /markOnboardingPremiumComplete|SIGNUP_COMPLETED/u);
+});
+
+test("the profile step saves the profile before claiming a username, and the photo is optional", () => {
+  const profile = source("src/features/onboarding/OnboardingProfileScreen.jsx");
+  const upsertIndex = profile.indexOf('.from("profiles")');
+  const claimIndex = profile.indexOf("createPublicProfile(accountId");
+  assert.ok(upsertIndex > 0 && claimIndex > upsertIndex);
+  assert.match(profile, /Add a photo \(optional\)/u);
+  assert.match(profile, /Your profile picture couldn't be uploaded/u);
+  // Health questions and purchases are not part of this step.
+  const code = profile
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("//"))
+    .join("\n");
+  assert.doesNotMatch(code, /medication|pregnan|presentPremiumPaywall|purchase/iu);
+});
+
+test("root layout clears the sign-in overlay when sign-in lands on the profile step", () => {
+  const layout = source("app/_layout.jsx");
+  assert.match(layout, /SIGNED_IN_SETUP_GATE_STATES\.has\(effectiveGateState\) &&\s*isOnRequiredGateRoute/u);
+  assert.match(layout, /const shouldShowGateOverlay = activeNavigationHandoff\?\.blocking === true;/u);
 });

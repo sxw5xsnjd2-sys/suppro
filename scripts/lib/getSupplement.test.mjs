@@ -41,6 +41,7 @@ function loadGetSupplementHelpers(overrides = {}) {
     "fetchIngredientMatchCatalog",
     "logScanTiming",
     "normalizeIngredientDose",
+    "fetchSupplementEvidenceById",
     `${transformed}
 return {
   buildProductIngredientMatch,
@@ -73,6 +74,7 @@ return {
     overrides.logScanTiming ?? (() => {}),
     overrides.normalizeIngredientDose ??
       doseNormalization.normalizeIngredientDose,
+    overrides.fetchSupplementEvidenceById ?? (async () => new Map()),
   );
 }
 

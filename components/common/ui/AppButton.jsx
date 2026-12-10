@@ -14,6 +14,10 @@ export function AppButton({
   accessibilityLabel,
   ...props
 }) {
+  // The gradient follows the button's own corner radius, so a custom radius
+  // doesn't leave the border showing around a pill-shaped fill.
+  const accentRadius = StyleSheet.flatten(style)?.borderRadius ?? 999;
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -33,7 +37,7 @@ export function AppButton({
           colors={appTheme.tabBar.fabGradient}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
-          style={styles.accentFill}
+          style={[styles.accentFill, { borderRadius: accentRadius }]}
         />
       ) : null}
       <View style={[styles.content, contentStyle]}>

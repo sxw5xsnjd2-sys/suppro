@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useEffect, useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { router, useLocalSearchParams } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import {
@@ -7,128 +8,305 @@ import {
   AppHeader,
   ChatFloatingButton,
   PrimaryCard,
+  StatusPill,
 } from "@/components/common/ui";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
-import { HealthContent } from "@/features/health/components/HealthContent";
-import { StatsContent } from "@/features/stats/components/StatsContent";
+import { ProfileAvatar } from "@/features/stacks/components/ProfileAvatar";
+import { ProfilePhotoPreviewModal } from "@/features/stacks/components/ProfilePhotoPreviewModal";
+import { useProfilePhotoEditor } from "@/features/stacks/ownProfilePhoto";
 import {
-  ME_SEGMENTS,
-  resolveMeSegment,
+  refreshPublicStack,
+  usePublicStackState,
+} from "@/features/stacks/publicStack";
+import {
+  buildPublicStackInput,
+  describeStackVisibility,
+  formatPublicUsername,
+  getLocalDateKey,
+  isPublicVisibility,
+} from "@/features/stacks/stackPolicy";
+import { useSupplementsStore } from "@/features/supplements/store";
+import {
+  getMeCompatibilityHref,
+  ME_ROUTES,
 } from "@src/lib/routeCompatibility";
 import { appTheme, spacing, typography } from "@/theme";
+import AccountIcon from "@/assets/icons/profile/account.svg";
 import SettingsIcon from "@/assets/icons/profile/settings.svg";
+
+function IoniconGlyph(name) {
+  return function Glyph({ width, height, color }) {
+    return <Ionicons name={name} size={Math.min(width, height)} color={color} />;
+  };
+}
+
+const StackGlyph = IoniconGlyph("layers-outline");
+const PeopleGlyph = IoniconGlyph("people-outline");
+const AdherenceGlyph = IoniconGlyph("stats-chart-outline");
+const HealthGlyph = IoniconGlyph("pulse-outline");
+
+function pluralise(count, singular) {
+  return `${count} ${singular}${count === 1 ? "" : "s"}`;
+}
+
+function VisibilityPill({ subject, visibility }) {
+  const isPublic = isPublicVisibility(visibility);
+  return (
+    <StatusPill
+      tone={isPublic ? "success" : "neutral"}
+      label={`${subject} ${isPublic ? "public" : "private"}`}
+    />
+  );
+}
+
+const openPrivacy = () => router.push(ME_ROUTES.PRIVACY);
+
+function ProfileHeader({ accountId, profile, profileStatus }) {
+  const handle = formatPublicUsername(profile?.username);
+  const loading = profileStatus === "loading" && !profile;
+  const failed = profileStatus === "error" && !profile;
+  const photo = useProfilePhotoEditor({
+    accountId,
+    hasProfile: Boolean(profile?.username),
+    onRequireUsername: openPrivacy,
+  });
+  const canEditPhoto = !loading && !failed;
+
+  // Without a username nothing can be public; the real name is never shown.
+  let title = "Set your username";
+  let subtitle =
+    "Choose a unique username to create your public profile. Everything stays private until you choose otherwise.";
+  let actionLabel = "Set username";
+  if (handle) {
+    title = handle;
+    subtitle = "";
+    actionLabel = "Edit profile";
+  } else if (loading) {
+    title = "Loading your profile…";
+    subtitle = "";
+  } else if (failed) {
+    title = "Couldn't load your profile";
+    subtitle = "Check your connection and try again.";
+    actionLabel = "Try again";
+  }
+
+  return (
+    <View style={styles.profileHeader}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={photo.hasPhoto ? "Change profile picture" : "Add profile picture"}
+        accessibilityHint={
+          photo.hasPhoto
+            ? "Choose a new photo or remove this one"
+            : "Choose a photo from your library"
+        }
+        accessibilityState={{ disabled: !canEditPhoto, busy: photo.busy }}
+        disabled={!canEditPhoto}
+        onPress={photo.openPhotoOptions}
+        style={({ pressed }) => [styles.avatarButton, pressed && styles.avatarButtonPressed]}
+      >
+        <ProfileAvatar
+          username={profile?.username}
+          imageUrl={photo.photoUrl}
+          busy={photo.busy}
+          size={96}
+        />
+        {canEditPhoto ? (
+          <View pointerEvents="none" style={styles.avatarBadge}>
+            <Ionicons
+              name={photo.hasPhoto ? "pencil" : "camera"}
+              size={16}
+              color={appTheme.colors.textStrong}
+            />
+          </View>
+        ) : null}
+      </Pressable>
+      <View style={styles.profileCopy}>
+        <Text style={styles.profileName} numberOfLines={1}>
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text style={styles.profileSubtitle} numberOfLines={3}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      {!loading && !failed ? (
+        <View style={styles.pillRow}>
+          <VisibilityPill subject="Profile" visibility={profile?.profile_visibility} />
+          <VisibilityPill subject="Stack" visibility={profile?.stack_visibility} />
+        </View>
+      ) : null}
+      {!loading ? (
+        <AppButton
+          label={actionLabel}
+          variant="accent"
+          accessibilityLabel={
+            failed ? "Try loading your profile again" : `${actionLabel} and privacy`
+          }
+          onPress={() => {
+            if (failed) {
+              refreshPublicStack();
+              return;
+            }
+            openPrivacy();
+          }}
+          style={styles.profileAction}
+          textStyle={styles.profileActionText}
+        />
+      ) : null}
+      <ProfilePhotoPreviewModal username={profile?.username} {...photo.previewProps} />
+    </View>
+  );
+}
+
+function MeMenuRow({ item, showBorder }) {
+  const IconComponent = item.Icon;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[item.label, item.detail, item.locked ? "Premium" : ""]
+        .filter(Boolean)
+        .join(". ")}
+      onPress={item.onPress}
+      style={({ pressed }) => [
+        styles.menuRow,
+        showBorder && styles.menuRowBorder,
+        pressed && styles.menuRowPressed,
+      ]}
+    >
+      <View style={styles.menuIconShell}>
+        <IconComponent
+          width={18}
+          height={18}
+          color={appTheme.colors.textStrong}
+          fill={appTheme.colors.textStrong}
+          stroke={appTheme.colors.textStrong}
+          strokeWidth={0.55}
+        />
+      </View>
+      <View style={styles.menuCopy}>
+        <Text style={styles.menuLabel}>{item.label}</Text>
+        {item.detail ? (
+          <Text style={styles.menuDetail} numberOfLines={1}>
+            {item.detail}
+          </Text>
+        ) : null}
+      </View>
+      {item.locked ? (
+        <Ionicons
+          name="lock-closed-outline"
+          size={16}
+          color={appTheme.colors.textSecondary}
+          style={styles.menuLock}
+        />
+      ) : null}
+      <Ionicons
+        name="chevron-forward"
+        size={18}
+        color={appTheme.colors.textSecondary}
+      />
+    </Pressable>
+  );
+}
 
 export default function ProfileScreen() {
   const { segment } = useLocalSearchParams();
-  const scrollViewRef = React.useRef(null);
-  const {
-    hasActiveAccess,
-    openSubscriptionPaywall,
-    requireSubscriptionAccess,
-  } = useSubscriptionAccess();
-  const activeSegment = resolveMeSegment(segment);
+  const { hasActiveAccess, requireSubscriptionAccess } = useSubscriptionAccess();
+  const { accountId, profile, profileStatus } = usePublicStackState();
+  const supplements = useSupplementsStore((s) => s.supplements);
+  const stackCount = useMemo(
+    () => buildPublicStackInput(supplements, { today: getLocalDateKey() }).length,
+    [supplements]
+  );
+  const stackVisibility = describeStackVisibility(profile);
 
-  const selectSegment = (nextSegment) => {
-    if (nextSegment === activeSegment) {
-      return;
-    }
+  // Older links opened Stats or Health inside Me via ?segment=.
+  const legacySegment = Array.isArray(segment) ? segment[0] : segment;
+  useEffect(() => {
+    if (!legacySegment) return;
+    router.setParams({ segment: undefined });
+    router.push(getMeCompatibilityHref(legacySegment));
+  }, [legacySegment]);
 
-    scrollViewRef.current?.scrollTo({ y: 0, animated: false });
-    router.setParams({ segment: nextSegment });
+  const openPremiumRoute = (actionName, href) => {
+    if (!requireSubscriptionAccess(actionName)) return;
+    router.push(href);
   };
+
+  const menuItems = [
+    {
+      key: "stack",
+      label: "My Stack",
+      detail: `${pluralise(stackCount, "supplement")} · ${stackVisibility.label}`,
+      Icon: StackGlyph,
+      onPress: () => router.push(ME_ROUTES.STACK),
+    },
+    {
+      key: "people",
+      label: "Discover People",
+      detail: "Find members and the Stacks they share",
+      Icon: PeopleGlyph,
+      // Searching and previews are free; opening other members' Stacks is
+      // metered (one a month) unless Premium.
+      onPress: () => router.push(ME_ROUTES.PEOPLE),
+    },
+    {
+      key: "adherence",
+      label: "Adherence",
+      detail: "Streaks, consistency and evidence",
+      Icon: AdherenceGlyph,
+      locked: !hasActiveAccess,
+      onPress: () => openPremiumRoute("me_adherence", ME_ROUTES.ADHERENCE),
+    },
+    {
+      key: "health",
+      label: "Health",
+      detail: "Metrics and trends",
+      Icon: HealthGlyph,
+      locked: !hasActiveAccess,
+      onPress: () => openPremiumRoute("me_health", ME_ROUTES.HEALTH),
+    },
+    {
+      key: "privacy",
+      label: "Profile & Privacy",
+      detail: "Username and visibility",
+      Icon: AccountIcon,
+      onPress: () => router.push(ME_ROUTES.PRIVACY),
+    },
+    {
+      key: "settings",
+      label: "Settings",
+      detail: "Account, subscription and reminders",
+      Icon: SettingsIcon,
+      onPress: () => router.push("/settings"),
+    },
+  ];
 
   return (
     <BackdropScreen
-      scrollViewRef={scrollViewRef}
       contentStyle={styles.content}
       floatingSlot={hasActiveAccess ? <ChatFloatingButton /> : null}
       headerBehavior="collapsible"
-      collapsedTitle="ME"
-      header={
-        <AppHeader
-          leftSlot={<Text style={styles.headerTopTitle}>ME</Text>}
-          rightSlot={
-            <AppButton
-              onPress={() => router.push("/settings")}
-              variant="overlay"
-              size="icon"
-              accessibilityLabel="Open settings"
-            >
-              <SettingsIcon
-                width={18}
-                height={18}
-                color={appTheme.colors.textStrong}
-                fill={appTheme.colors.textStrong}
-                stroke={appTheme.colors.textStrong}
-                strokeWidth={0.55}
-              />
-            </AppButton>
-          }
-        />
-      }
+      collapsedTitle="PROFILE"
+      // No visible heading: the empty header only keeps the content clear of
+      // the status bar. A compact "PROFILE" bar appears once you scroll.
+      header={<AppHeader />}
       bottomInsetOffset={96}
       minBottomPadding={120}
     >
-      <View
-        accessibilityRole="tablist"
-        accessibilityLabel="Me section"
-        style={styles.segmentedControl}
-      >
-        {[
-          { label: "Stats", value: ME_SEGMENTS.STATS },
-          { label: "Health", value: ME_SEGMENTS.HEALTH },
-        ].map((item) => {
-          const selected = item.value === activeSegment;
-          return (
-            <Pressable
-              key={item.value}
-              accessibilityRole="tab"
-              accessibilityLabel={`${item.label} section`}
-              accessibilityState={{ selected }}
-              onPress={() => selectSegment(item.value)}
-              style={({ pressed }) => [
-                styles.segmentButton,
-                selected && styles.segmentButtonSelected,
-                pressed && styles.segmentButtonPressed,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.segmentLabel,
-                  selected && styles.segmentLabelSelected,
-                ]}
-              >
-                {item.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      <ProfileHeader accountId={accountId} profile={profile} profileStatus={profileStatus} />
 
-      {hasActiveAccess ? (
-        activeSegment === ME_SEGMENTS.HEALTH ? (
-          <HealthContent
-            requireSubscriptionAccess={requireSubscriptionAccess}
+      <PrimaryCard style={styles.menuCard}>
+        {menuItems.map((item, index) => (
+          <MeMenuRow
+            key={item.key}
+            item={item}
+            showBorder={index < menuItems.length - 1}
           />
-        ) : (
-          <StatsContent />
-        )
-      ) : (
-        <PrimaryCard style={styles.lockedCard}>
-          <Text style={styles.lockedTitle}>Premium required</Text>
-          <Text style={styles.lockedBody}>
-            Restore or restart Premium to unlock your saved stats, health
-            tracking, charts, and personalised profile insights.
-          </Text>
-          <View style={styles.lockedActions}>
-            <AppButton
-              label="Open Premium"
-              variant="primary"
-              onPress={() => openSubscriptionPaywall()}
-            />
-          </View>
-        </PrimaryCard>
-      )}
+        ))}
+      </PrimaryCard>
     </BackdropScreen>
   );
 }
@@ -137,69 +315,116 @@ const styles = StyleSheet.create({
   content: {
     gap: spacing.md,
   },
-  segmentedControl: {
-    flexDirection: "row",
-    minHeight: 48,
-    padding: 4,
-    borderRadius: 14,
-    backgroundColor: appTheme.colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: appTheme.colors.borderSubtle,
+  profileHeader: {
+    alignItems: "center",
+    gap: spacing.md,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.md,
   },
-  segmentButton: {
-    flex: 1,
-    minHeight: 40,
-    paddingHorizontal: spacing.sm,
-    borderRadius: 10,
+  avatarButton: {
+    borderRadius: 48,
+  },
+  avatarButtonPressed: {
+    opacity: 0.8,
+  },
+  avatarBadge: {
+    position: "absolute",
+    right: -2,
+    bottom: -2,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: appTheme.colors.surfaceMuted,
+    borderWidth: 2,
+    borderColor: appTheme.screen.background,
   },
-  segmentButtonSelected: {
-    backgroundColor: appTheme.colors.surface,
-    shadowColor: appTheme.colors.textStrong,
-    shadowOpacity: 0.07,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
+  profileCopy: {
+    alignSelf: "stretch",
+    alignItems: "center",
+    gap: spacing.xs,
   },
-  segmentButtonPressed: {
-    opacity: 0.72,
-  },
-  segmentLabel: {
-    fontSize: 14,
-    lineHeight: 18,
-    textAlign: "center",
-    fontFamily: typography.fontFamily.bodySemiBold,
-    color: appTheme.colors.textSecondary,
-  },
-  segmentLabelSelected: {
-    color: appTheme.colors.textStrong,
-  },
-  lockedCard: {
-    paddingHorizontal: 20,
-    paddingVertical: 22,
-    gap: 14,
-  },
-  lockedTitle: {
+  profileName: {
+    fontSize: 24,
+    lineHeight: 30,
+    fontFamily: typography.fontFamily.headingSemiBold,
     color: appTheme.colors.textPrimary,
-    fontSize: 20,
-    lineHeight: 24,
+    letterSpacing: -0.4,
+    textAlign: "center",
+  },
+  profileSubtitle: {
+    maxWidth: 320,
+    fontSize: 14,
+    lineHeight: 20,
+    fontFamily: typography.fontFamily.body,
+    color: appTheme.colors.textSecondary,
+    textAlign: "center",
+  },
+  pillRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: spacing.xs,
+  },
+  profileAction: {
+    minHeight: 44,
+    minWidth: 160,
+    borderRadius: 22,
+    paddingHorizontal: spacing.lg,
+  },
+  profileActionText: {
+    color: appTheme.colors.textStrong,
+    fontSize: 15,
+    lineHeight: 20,
     fontFamily: typography.fontFamily.headingSemiBold,
   },
-  lockedBody: {
-    color: appTheme.colors.textBody,
-    fontSize: 14,
+  menuCard: {
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    overflow: "hidden",
+  },
+  menuRow: {
+    minHeight: 68,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  menuRowBorder: {
+    borderBottomWidth: 1,
+    borderBottomColor: appTheme.colors.borderSubtle,
+  },
+  menuRowPressed: {
+    backgroundColor: appTheme.colors.surfaceMuted,
+  },
+  menuIconShell: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: appTheme.colors.surfaceMuted,
+  },
+  menuCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  menuLabel: {
+    fontSize: 16,
     lineHeight: 21,
+    fontFamily: typography.fontFamily.bodySemiBold,
+    color: appTheme.colors.textStrong,
+  },
+  menuDetail: {
+    marginTop: 2,
+    fontSize: 13,
+    lineHeight: 18,
     fontFamily: typography.fontFamily.body,
+    color: appTheme.colors.textSecondary,
   },
-  lockedActions: {
-    gap: 10,
-  },
-  headerTopTitle: {
-    color: appTheme.colors.textPrimary,
-    fontSize: 24,
-    lineHeight: 28,
-    fontFamily: typography.fontFamily.heading,
-    letterSpacing: -0.7,
+  menuLock: {
+    marginRight: -spacing.xs,
   },
 });

@@ -1,9 +1,17 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { authenticateSupabaseUser } from "../_shared/revenuecat.ts";
 import {
-  assertActiveRevenueCatEntitlement,
-  authenticateSupabaseUser,
-} from "../_shared/revenuecat.ts";
+  admitMonthlyUsage,
+  finalizeMonthlyUsage,
+  resolveAccountTier,
+} from "../_shared/access.ts";
+import {
+  ACCESS_ERROR_CODES,
+  buildBarcodeResourceKey,
+  interpretScanAdmission,
+  SCAN_RESERVATION_TTL_SECONDS,
+} from "../_shared/access-policy.js";
 import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
 import { enqueueProductScoreRefresh } from "../_shared/product-score-refresh.ts";
 import { validateScanSupplementPhotosRequest } from "../_shared/scan-supplement-photos-policy.js";
@@ -4602,22 +4610,27 @@ Deno.serve(async (req) => {
             provider: "revenuecat",
           },
         );
-        let entitlementAccess;
+        // Free members can photo scan within their monthly allowance, so this
+        // resolves the tier instead of requiring Premium. An outage is
+        // "temporarily unavailable", never a spent free scan.
+        let accountTier;
         try {
-          entitlementAccess = await assertActiveRevenueCatEntitlement({
+          accountTier = await resolveAccountTier({
+            adminSupabase,
             userId: authenticatedUser.user.id,
           });
           finishEntitlement({
-            httpStatus: entitlementAccess.status,
-            success: entitlementAccess.ok,
+            httpStatus: accountTier.ok ? 200 : accountTier.status,
+            success: accountTier.ok,
           });
         } catch (error) {
           finishEntitlement({ success: false, error });
           throw error;
         }
-        if (!entitlementAccess.ok) {
-          return jsonResponse(entitlementAccess.body, entitlementAccess.status);
+        if (!accountTier.ok) {
+          return jsonResponse(accountTier.body, accountTier.status);
         }
+        const isPremiumMember = accountTier.tier === "premium";
 
         const finishRequestValidation = telemetry.start("request_validation");
         const validatedRequest = validateScanSupplementPhotosRequest(
@@ -4636,6 +4649,7 @@ Deno.serve(async (req) => {
           productImage,
           currentProduct,
           requestedProductId,
+          scanOperationId,
         } = validatedRequest.value;
         const finishQuota = telemetry.start("quota_check", {
           provider: "supabase",
@@ -4661,6 +4675,48 @@ Deno.serve(async (req) => {
             quotaAccess.status,
             quotaAccess.headers,
           );
+        }
+
+        // Monthly allowance. A photo scan continues the barcode scan of the same
+        // product when the app sends that scan's operation id; otherwise it is a
+        // new scan. Admission happens before any OCR or model work.
+        const scanResourceKey = buildBarcodeResourceKey(barcode);
+        let meteredScan = false;
+        if (!scanOperationId) {
+          if (!isPremiumMember) {
+            return jsonResponse(
+              {
+                error: "Please update SUPPRO to scan with photos.",
+                code: ACCESS_ERROR_CODES.INVALID_OPERATION,
+              },
+              400,
+            );
+          }
+        } else {
+          const admission = await admitMonthlyUsage(adminSupabase, {
+            userId: authenticatedUser.user.id,
+            feature: "scan",
+            operationId: scanOperationId,
+            resourceKey: scanResourceKey,
+            isPremium: isPremiumMember,
+            ttlSeconds: SCAN_RESERVATION_TTL_SECONDS,
+          });
+          const scanAdmission = interpretScanAdmission(admission);
+          if (scanAdmission.action === "reject") {
+            return jsonResponse(scanAdmission.body, scanAdmission.status);
+          }
+          if (
+            scanAdmission.action === "recover" &&
+            scanAdmission.result?.photo &&
+            typeof scanAdmission.result.photo === "object"
+          ) {
+            // Retry after a dropped response: the stored result, no new work.
+            return jsonResponse(scanAdmission.result.photo);
+          }
+          // "recover" without a stored photo result means the barcode scan of
+          // this product already succeeded: improving it is not another scan.
+          meteredScan =
+            scanAdmission.action === "proceed" && scanAdmission.metered === true;
         }
 
         const ingredientsOcr = await tryFetchAzureIngredientPanelOcr(
@@ -4987,7 +5043,7 @@ Deno.serve(async (req) => {
           success: true,
         });
 
-        return jsonResponse({
+        const successBody = {
           productId: productResolution.productId,
           displayName,
           productName: displayName,
@@ -5007,7 +5063,39 @@ Deno.serve(async (req) => {
           unresolvedIngredientCount: resolvedIngredients.unresolvedRows.length,
           committedRevision: persistenceResult.committedRevision,
           acceptedAttemptId: persistenceResult.acceptedAttemptId,
-        });
+        };
+
+        // The scan is recorded as successful before the result is sent, so a
+        // dropped response can be recovered without another charge. If the
+        // reservation was released or expired meanwhile, the result is withheld.
+        if (meteredScan) {
+          const finalized = await finalizeMonthlyUsage(adminSupabase, {
+            userId: authenticatedUser.user.id,
+            operationId: scanOperationId,
+            resourceKey: scanResourceKey,
+            result: {
+              source: "photo",
+              photo: {
+                ...successBody,
+                rawText: String(successBody.rawText ?? "").slice(0, 20000),
+              },
+            },
+          });
+          const finalizedStatus = String(finalized?.status ?? "");
+          if (
+            finalizedStatus !== "succeeded" &&
+            finalizedStatus !== "already_succeeded"
+          ) {
+            const closed = interpretScanAdmission({
+              status: finalizedStatus === "operation_conflict"
+                ? "operation_conflict"
+                : "operation_closed",
+            });
+            return jsonResponse(closed.body, closed.status ?? 409);
+          }
+        }
+
+        return jsonResponse(successBody);
       } catch (error) {
         finishCanonicalPersistence?.({ success: false, error });
         if (error instanceof PhotoVerificationUnresolvedError) {

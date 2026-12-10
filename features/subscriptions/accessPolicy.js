@@ -1,20 +1,17 @@
 // These names follow feature semantics, including routes hidden from the tab bar.
-// Rankings intentionally keeps the former Supplements locked-shell behavior.
-const PREMIUM_TAB_NAMES = new Set(["search", "health", "stats", "ai"]);
+// Rankings keeps its locked-shell behavior (the screen fetches nothing for free
+// members). Scanning, Search, product details and the member's own Stack are
+// free (scanning within the monthly allowance), as is finding people; see
+// featureAccess.js for the per-action rules.
+const PREMIUM_TAB_NAMES = new Set(["health", "stats", "ai"]);
 const PREMIUM_TOP_LEVEL_ROUTES = new Set([
-  "scanner",
   "benefit-ranking",
   "favourites",
-  "my-supplements",
   "health",
-  "supplement-search",
 ]);
 const PREMIUM_MODAL_ROUTES = new Set([
   "ai-chat",
   "favourites",
-  "my-supplements",
-  "supplement",
-  "supplement-info",
 ]);
 const ACCOUNT_MANAGEMENT_TOP_LEVEL_ROUTES = new Set([
   "account",

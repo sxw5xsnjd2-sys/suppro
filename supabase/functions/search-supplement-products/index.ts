@@ -3,7 +3,6 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
 import {
   authenticateSupabaseUser,
-  assertActiveRevenueCatEntitlement,
 } from "../_shared/revenuecat.ts";
 import {
   runFederatedProductSearch,
@@ -54,13 +53,12 @@ Deno.serve(async (req) => {
     adminSupabase,
     authHeader: req.headers.get("Authorization"),
   });
-  if (!authenticatedUser.ok) {
+  if (authenticatedUser.ok === false) {
     return jsonResponse(authenticatedUser.body, authenticatedUser.status);
   }
-  const entitlement = await assertActiveRevenueCatEntitlement({
-    userId: authenticatedUser.user.id,
-  });
-  if (!entitlement.ok) return jsonResponse(entitlement.body, entitlement.status);
+  // Basic product search is free for every signed-in member (it supports
+  // building a Stack); results stay relevance-ordered and carry only the
+  // overall score. The operational rate limit below still applies.
   const quota = await enforceEdgeFunctionQuota({
     adminSupabase,
     policyKey: "search-supplement-products",

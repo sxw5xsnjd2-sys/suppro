@@ -49,28 +49,12 @@ const expoExtraEnableDsldLookup = firstNonEmptyString([
   manifest2Extra?.enableDsldLookup,
   expoGoConfigExtra?.enableDsldLookup,
 ]);
-const processEnvGoUpcApiKey =
-  process.env.EXPO_PUBLIC_GO_UPC_API_KEY?.trim() ?? "";
-const expoExtraGoUpcApiKey = firstNonEmptyString([
-  expoConfigExtra?.goUpcApiKey,
-  manifestExtra?.goUpcApiKey,
-  manifest2Extra?.goUpcApiKey,
-  expoGoConfigExtra?.goUpcApiKey,
-]);
-const processEnvEanSearchToken =
-  process.env.EXPO_PUBLIC_EAN_SEARCH_TOKEN?.trim() ?? "";
-const expoExtraEanSearchToken = firstNonEmptyString([
-  expoConfigExtra?.eanSearchToken,
-  manifestExtra?.eanSearchToken,
-  manifest2Extra?.eanSearchToken,
-  expoGoConfigExtra?.eanSearchToken,
-]);
 
 export const SUPABASE_URL = processEnvUrl || expoExtraUrl;
 export const SUPABASE_ANON_KEY = processEnvAnonKey || expoExtraAnonKey;
-export const GO_UPC_API_KEY = processEnvGoUpcApiKey || expoExtraGoUpcApiKey;
-export const EAN_SEARCH_TOKEN =
-  processEnvEanSearchToken || expoExtraEanSearchToken;
+// Product-data provider credentials (Healthcare API, Go-UPC, EAN-Search) are
+// Edge Function secrets used by scan-barcode. Anything read here is shipped
+// inside the app, so never add a provider key to this file or Expo extra.
 export const ENABLE_DSLD_LOOKUP =
   (processEnvEnableDsldLookup || expoExtraEnableDsldLookup).toLowerCase() ===
   "true";

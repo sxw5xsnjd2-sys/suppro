@@ -31,6 +31,7 @@ const SUPPORTED_PROVISIONAL_SOURCES = new Set([
   "ean_search_plus_openai",
   "open_food_facts",
   "open_food_facts_plus_openai",
+  "healthcare_api",
 ]);
 
 function getProvisionalPersistenceSource(product) {

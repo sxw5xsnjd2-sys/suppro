@@ -16,7 +16,7 @@ import { AppButton, AppHeader } from "@/components/common/ui";
 import { SupplementReminderSettings } from "@/features/reminders/components/SupplementReminderSettings";
 import { IS_SUPPLEMENT_REMINDERS_SUPPORTED } from "@/features/reminders/supplementReminders";
 import { resolveBackNavigationAction } from "@/features/subscriptions/accessPolicy";
-import { useRevenueCat } from "@/features/subscriptions/RevenueCatProvider";
+import { PremiumSettingsCard } from "@/features/subscriptions/components/PremiumSettingsCard";
 import AccountIcon from "@/assets/icons/profile/account.svg";
 import ConnectionsIcon from "@/assets/icons/profile/connections.svg";
 import FavouriteIcon from "@/assets/icons/profile/favourite.svg";
@@ -29,26 +29,6 @@ function SupplementsIcon({ width, height, color }) {
   return (
     <Ionicons
       name="nutrition-outline"
-      size={Math.min(width, height)}
-      color={color}
-    />
-  );
-}
-
-function SubscriptionIcon({ width, height, color }) {
-  return (
-    <Ionicons
-      name="card-outline"
-      size={Math.min(width, height)}
-      color={color}
-    />
-  );
-}
-
-function RestoreIcon({ width, height, color }) {
-  return (
-    <Ionicons
-      name="refresh-outline"
       size={Math.min(width, height)}
       color={color}
     />
@@ -221,8 +201,8 @@ function goBackOrFallback() {
 }
 
 export default function SettingsScreen() {
-  const { openManageSubscription, restorePurchases } = useRevenueCat();
-
+  // Upgrading, managing and restoring a subscription live in the Premium
+  // section at the top (PremiumSettingsCard).
   const settingsSections = [
     {
       key: "account",
@@ -232,44 +212,6 @@ export default function SettingsScreen() {
           label: "Account",
           route: "/account",
           Icon: AccountIcon,
-        },
-        {
-          key: "manage-subscription",
-          label: "Manage subscription",
-          onPress: async () => {
-            const result = await openManageSubscription();
-
-            if (!result?.opened) {
-              Alert.alert(
-                "Manage subscription error",
-                result?.error || "Please try again."
-              );
-            }
-          },
-          Icon: SubscriptionIcon,
-        },
-        {
-          key: "restore-purchases",
-          label: "Restore purchases",
-          onPress: async () => {
-            const result = await restorePurchases();
-
-            if (result?.error) {
-              Alert.alert("Restore failed", result.error);
-              return;
-            }
-
-            if (result?.hasPremiumAccess) {
-              Alert.alert(
-                "Purchases restored",
-                "Your premium access is active."
-              );
-              return;
-            }
-
-            Alert.alert("No active subscription found");
-          },
-          Icon: RestoreIcon,
         },
       ],
     },
@@ -355,6 +297,7 @@ export default function SettingsScreen() {
       bottomInsetOffset={96}
       minBottomPadding={120}
     >
+      <PremiumSettingsCard />
       <BookPromoCard />
       <View style={styles.shortcutsList}>
         {settingsSections.map((section) => (

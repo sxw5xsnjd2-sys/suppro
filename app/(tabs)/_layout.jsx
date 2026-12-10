@@ -223,7 +223,7 @@ export default function TabsLayout() {
         <Tabs.Screen
           name="profile"
           options={{
-            title: "Me",
+            title: "Profile",
           }}
         />
       </Tabs>

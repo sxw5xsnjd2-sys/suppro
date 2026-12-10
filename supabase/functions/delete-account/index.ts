@@ -1,5 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import {
+  PROFILE_AVATAR_BUCKET,
+  removeProfileAvatarFolder,
+} from "../_shared/profile-avatar-policy.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -83,6 +87,46 @@ Deno.serve(async (req) => {
         "Could not delete your account. Please try again.",
         500
       );
+    }
+
+    // Profile pictures live in Storage, which database cascades don't reach.
+    // Remove them first: the folder name comes from the public profile row.
+    const { data: avatarState, error: avatarStateError } = await adminSupabase
+      .rpc("stacks_profile_avatar_state", { p_user: user.id });
+
+    if (avatarStateError) {
+      return errorResponse(
+        "delete_failed",
+        "Could not delete your account. Please try again.",
+        500
+      );
+    }
+
+    if (avatarState?.public_id) {
+      const avatarBucket = adminSupabase.storage.from(PROFILE_AVATAR_BUCKET);
+      try {
+        await removeProfileAvatarFolder({
+          publicId: avatarState.public_id,
+          storage: {
+            list: async (folder: string) => {
+              const { data, error } = await avatarBucket.list(folder, { limit: 100 });
+              if (error) throw error;
+              return data ?? [];
+            },
+            remove: async (paths: string[]) => {
+              const { error } = await avatarBucket.remove(paths);
+              if (error) throw error;
+            },
+          },
+        });
+      } catch {
+        console.error("[delete-account] Could not remove profile pictures.");
+        return errorResponse(
+          "delete_failed",
+          "Could not delete your account. Please try again.",
+          500
+        );
+      }
     }
 
     const { error: profileDeleteError } = await adminSupabase

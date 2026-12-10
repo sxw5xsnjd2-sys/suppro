@@ -13,8 +13,9 @@ async function loadRouteCompatibility() {
   );
 }
 
-test("Me segment contract defaults safely and builds compatibility handoffs", async () => {
+test("Me segment contract defaults safely and maps legacy links to Me sub-pages", async () => {
   const {
+    ME_ROUTES,
     ME_SEGMENTS,
     getMeCompatibilityHref,
     resolveMeSegment,
@@ -24,29 +25,73 @@ test("Me segment contract defaults safely and builds compatibility handoffs", as
     STATS: "stats",
     HEALTH: "health",
   });
+  assert.deepEqual(ME_ROUTES, {
+    HOME: "/profile",
+    STACK: "/me/stack",
+    ADHERENCE: "/me/adherence",
+    HEALTH: "/me/health",
+    PRIVACY: "/me/privacy",
+    BLOCKED: "/me/blocked",
+    COMMUNITY: "/me/community",
+    PEOPLE: "/people",
+  });
   assert.equal(resolveMeSegment(), "stats");
   assert.equal(resolveMeSegment("unknown"), "stats");
   assert.equal(resolveMeSegment(["health", "stats"]), "health");
   assert.equal(resolveMeSegment(" HEALTH "), "health");
-  assert.equal(getMeCompatibilityHref("stats"), "/profile?segment=stats");
-  assert.equal(getMeCompatibilityHref("health"), "/profile?segment=health");
+  assert.equal(getMeCompatibilityHref("stats"), "/me/adherence");
+  assert.equal(getMeCompatibilityHref("health"), "/me/health");
+  assert.equal(getMeCompatibilityHref("unknown"), "/me/adherence");
 });
 
-test("Me owns exactly one shared screen shell and accessible segment control", () => {
+test("Me is a profile homepage with one screen shell and the agreed menu", () => {
   const profile = source("../../app/(tabs)/profile.jsx");
 
   assert.equal((profile.match(/<BackdropScreen/gu) ?? []).length, 1);
   assert.equal((profile.match(/<AppHeader/gu) ?? []).length, 1);
   assert.equal((profile.match(/<ChatFloatingButton/gu) ?? []).length, 1);
-  assert.equal((profile.match(/router\.push\("\/settings"\)/gu) ?? []).length, 1);
-  assert.match(profile, /accessibilityRole="tablist"/u);
-  assert.match(profile, /accessibilityRole="tab"/u);
-  assert.match(profile, /accessibilityState=\{\{ selected \}\}/u);
-  assert.match(profile, /router\.setParams\(\{ segment: nextSegment \}\)/u);
-  assert.match(profile, /scrollViewRef\.current\?\.scrollTo/u);
-  assert.match(profile, /activeSegment === ME_SEGMENTS\.HEALTH/u);
-  assert.match(profile, /<HealthContent/u);
-  assert.match(profile, /<StatsContent/u);
+  assert.match(profile, /<ProfileHeader /u);
+  assert.match(profile, /<ProfileAvatar/u);
+  for (const label of [
+    "My Stack",
+    "Adherence",
+    "Health",
+    "Profile & Privacy",
+    "Settings",
+  ]) {
+    assert.match(profile, new RegExp(`label: "${label}"`, "u"));
+  }
+  assert.doesNotMatch(profile, /accessibilityRole="tablist"/u);
+  assert.doesNotMatch(profile, /<StatsContent/u);
+  assert.doesNotMatch(profile, /<HealthContent/u);
+  assert.match(profile, /router\.push\(getMeCompatibilityHref\(legacySegment\)\)/u);
+});
+
+test("Profile and Stack stay free while Adherence and Health keep the Premium gate", () => {
+  const profile = source("../../app/(tabs)/profile.jsx");
+  const adherence = source("../../app/me/adherence.jsx");
+  const health = source("../../app/me/health.jsx");
+  const stack = source("../../app/me/stack.jsx");
+  const privacy = source("../../app/me/privacy.jsx");
+
+  assert.match(
+    profile,
+    /openPremiumRoute\("me_adherence", ME_ROUTES\.ADHERENCE\)/u,
+  );
+  assert.match(profile, /openPremiumRoute\("me_health", ME_ROUTES\.HEALTH\)/u);
+  assert.match(profile, /if \(!requireSubscriptionAccess\(actionName\)\) return;/u);
+  assert.match(profile, /onPress: \(\) => router\.push\(ME_ROUTES\.STACK\)/u);
+  assert.match(profile, /onPress: \(\) => router\.push\(ME_ROUTES\.PRIVACY\)/u);
+
+  assert.match(adherence, /hasActiveAccess \? \(\s*<StatsContent \/>/u);
+  assert.match(adherence, /<PremiumLockedCard/u);
+  assert.match(health, /hasActiveAccess \? \(\s*<HealthContent/u);
+  assert.match(health, /<PremiumLockedCard/u);
+
+  for (const content of [stack, privacy]) {
+    assert.doesNotMatch(content, /useSubscriptionAccess/u);
+    assert.doesNotMatch(content, /PremiumLockedCard/u);
+  }
 });
 
 test("Stats and Health feature content do not duplicate routed screen concerns", () => {
@@ -87,7 +132,7 @@ test("metric detail preserves its route and has a safe direct-link fallback to H
   const metricDetail = source("../../app/health/[metric].jsx");
 
   assert.match(metricDetail, /export default function MetricDetailScreen/u);
-  assert.match(metricDetail, /fallbackHref: "\/profile\?segment=health"/u);
+  assert.match(metricDetail, /fallbackHref: "\/me\/health"/u);
   assert.match(metricDetail, /accessibilityLabel="Go back to Health"/u);
   assert.match(metricDetail, /accessibilityRole="tablist"/u);
 });

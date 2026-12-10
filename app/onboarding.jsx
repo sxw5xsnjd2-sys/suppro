@@ -1,71 +1,43 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { BackHandler } from "react-native";
-import { Redirect, Stack, router, useLocalSearchParams } from "expo-router";
+import { Redirect, Stack, useLocalSearchParams } from "expo-router";
 import { IS_APPLE_HEALTH_SUPPORTED_PLATFORM } from "@/features/health/platform";
 import QuestionnaireScreen from "@src/features/onboarding/QuestionnaireScreen";
 
-function OnboardingPaywallStep(props) {
+// Short onboarding steps (see getOnboardingGateState in src/lib/onboarding.js):
+//   (no step)      the slides explaining SUPPRO and the educational notice
+//   profile        name, age, username and an optional photo (signed in)
+//   apple-health   optional Apple Health connection (iOS, signed in)
+// step=paywall&origin=app is the in-app paywall fallback for builds without
+// the native paywall UI. Former steps (rating, referral source, book offer,
+// the purchase step and account) are retired: links to them go to the root,
+// where the gate sends the member to whichever step applies.
+
+function OnboardingPaywallStep() {
   const OnboardingPaywallScreen =
     require("@src/features/onboarding/OnboardingPaywallScreen").default;
 
-  return <OnboardingPaywallScreen {...props} />;
+  return <OnboardingPaywallScreen />;
 }
 
-function OnboardingBookOfferStep(props) {
-  const OnboardingBookOfferScreen =
-    require("@src/features/onboarding/OnboardingBookOfferScreen").default;
+function OnboardingProfileStep() {
+  const OnboardingProfileScreen =
+    require("@src/features/onboarding/OnboardingProfileScreen").default;
 
-  return <OnboardingBookOfferScreen {...props} />;
-}
-
-function OnboardingReferralSourceStep() {
-  const OnboardingReferralSourceScreen =
-    require("@src/features/onboarding/OnboardingReferralSourceScreen").default;
-
-  return <OnboardingReferralSourceScreen />;
-}
-
-function OnboardingRatingStep() {
-  const OnboardingRatingScreen =
-    require("@src/features/onboarding/OnboardingRatingScreen").default;
-
-  return <OnboardingRatingScreen />;
-}
-
-function buildBookOfferHref(originParam) {
-  const suffix =
-    typeof originParam === "string" && originParam.trim()
-      ? `&origin=${encodeURIComponent(originParam.trim())}`
-      : "";
-
-  return `/onboarding?mode=first_run&step=book-offer${suffix}`;
+  return <OnboardingProfileScreen />;
 }
 
 export default function OnboardingScreen() {
   const params = useLocalSearchParams();
-  const [hasShownBookAfterPaymentCancel, setHasShownBookAfterPaymentCancel] =
-    useState(false);
-  const hasShownBookAfterPaymentCancelRef = useRef(false);
   const modeParam = Array.isArray(params.mode) ? params.mode[0] : params.mode;
   const stepParam = Array.isArray(params.step) ? params.step[0] : params.step;
+  const originParam = Array.isArray(params.origin)
+    ? params.origin[0]
+    : params.origin;
   const mode = modeParam === "retake" ? "retake" : "first_run";
   const isStrictFirstRun = mode === "first_run";
-  const handleOnboardingPaywallPurchaseCancelled = useCallback((originParam) => {
-    if (hasShownBookAfterPaymentCancelRef.current) {
-      return false;
-    }
-
-    hasShownBookAfterPaymentCancelRef.current = true;
-    setHasShownBookAfterPaymentCancel(true);
-    router.replace(buildBookOfferHref(originParam));
-    return true;
-  }, []);
   const locksHardwareBack =
-    isStrictFirstRun &&
-    (stepParam === "account" ||
-      stepParam === "paywall" ||
-      stepParam === "referral-source" ||
-      stepParam === "book-offer");
+    isStrictFirstRun && (stepParam === "profile" || stepParam === "apple-health");
 
   useEffect(() => {
     if (!locksHardwareBack) return undefined;
@@ -80,97 +52,55 @@ export default function OnboardingScreen() {
     };
   }, [locksHardwareBack]);
 
-  if (stepParam === "paywall") {
+  const screenOptions = (
+    <Stack.Screen
+      options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
+    />
+  );
+
+  if (stepParam === "paywall" && originParam === "app") {
     return (
       <>
-        <Stack.Screen
-          options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-        />
-        <OnboardingPaywallStep
-          hasShownBookAfterPaymentCancel={hasShownBookAfterPaymentCancel}
-          hasShownBookAfterPaymentCancelRef={
-            hasShownBookAfterPaymentCancelRef
-          }
-          onPurchaseCancelled={handleOnboardingPaywallPurchaseCancelled}
-        />
+        {screenOptions}
+        <OnboardingPaywallStep />
       </>
     );
   }
 
-  if (stepParam === "book-offer") {
+  if (stepParam === "profile") {
     return (
       <>
-        <Stack.Screen
-          options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-        />
-        <OnboardingBookOfferStep />
+        {screenOptions}
+        <OnboardingProfileStep />
       </>
     );
   }
 
-  if (stepParam === "referral-source") {
-    return (
-      <>
-        <Stack.Screen
-          options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-        />
-        <OnboardingReferralSourceStep />
-      </>
-    );
-  }
-
-  if (stepParam === "rating") {
-    return (
-      <>
-        <Stack.Screen
-          options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-        />
-        <OnboardingRatingStep />
-      </>
-    );
-  }
-
-  if (stepParam === "apple-health") {
-    if (!IS_APPLE_HEALTH_SUPPORTED_PLATFORM) {
-      return (
-        <>
-          <Stack.Screen
-            options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-          />
-          <Redirect href={`/onboarding?mode=${mode}&step=referral-source`} />
-        </>
-      );
-    }
-
+  if (stepParam === "apple-health" && IS_APPLE_HEALTH_SUPPORTED_PLATFORM) {
     const OnboardingAppleHealthScreen =
       require("@src/features/onboarding/OnboardingAppleHealthScreen").default;
 
     return (
       <>
-        <Stack.Screen
-          options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-        />
+        {screenOptions}
         <OnboardingAppleHealthScreen />
       </>
     );
   }
 
-  if (stepParam === "account") {
+  // "building" is the retake questionnaire's own loading step.
+  if (stepParam && stepParam !== "building") {
     return (
       <>
-        <Stack.Screen
-          options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-        />
-        <Redirect href="/login?mode=create" />
+        {screenOptions}
+        <Redirect href="/" />
       </>
     );
   }
 
   return (
     <>
-      <Stack.Screen
-        options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
-      />
+      {screenOptions}
       <QuestionnaireScreen standalone />
     </>
   );

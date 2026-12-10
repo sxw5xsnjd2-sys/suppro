@@ -252,48 +252,40 @@ test("Home and Rankings retain non-premium shell access", () => {
 test("premium route and action identifiers are still tracked centrally", () => {
   const { getSubscriptionRouteAccessPolicy } = loadSubscriptionAccessModule();
 
-  assert.equal(
-    getSubscriptionRouteAccessPolicy(["scanner"]).requiresActiveEntitlement,
-    true
-  );
-  assert.equal(
-    getSubscriptionRouteAccessPolicy(["supplement-search"])
-      .requiresActiveEntitlement,
-    true
-  );
-  assert.equal(
-    getSubscriptionRouteAccessPolicy(["benefit-ranking"])
-      .requiresActiveEntitlement,
-    true
-  );
-  assert.equal(
-    getSubscriptionRouteAccessPolicy(["(tabs)", "health"])
-      .requiresActiveEntitlement,
-    true
-  );
-  assert.equal(
-    getSubscriptionRouteAccessPolicy(["(tabs)", "search"])
-      .requiresActiveEntitlement,
-    true
-  );
-  assert.equal(
-    getSubscriptionRouteAccessPolicy(["(tabs)", "stats"])
-      .requiresActiveEntitlement,
-    true
-  );
-  assert.equal(
-    getSubscriptionRouteAccessPolicy(["(modals)", "modal", "ai-chat"])
-      .requiresActiveEntitlement,
-    true
-  );
-  assert.equal(
-    getSubscriptionRouteAccessPolicy([
-      "(modals)",
-      "modal",
-      "supplement-info",
-    ]).requiresActiveEntitlement,
-    true
-  );
+  for (const segments of [
+    ["benefit-ranking"],
+    ["(tabs)", "health"],
+    ["(tabs)", "stats"],
+    ["(modals)", "modal", "ai-chat"],
+    ["(modals)", "modal", "favourites"],
+  ]) {
+    assert.equal(
+      getSubscriptionRouteAccessPolicy(segments).requiresActiveEntitlement,
+      true,
+      segments.join("/")
+    );
+  }
+});
+
+test("scanning, search, product details, own Stack and people search are not route-locked", () => {
+  const { getSubscriptionRouteAccessPolicy } = loadSubscriptionAccessModule();
+
+  for (const segments of [
+    ["scanner"],
+    ["supplement-search"],
+    ["(tabs)", "search"],
+    ["my-supplements"],
+    ["people"],
+    ["(modals)", "modal", "supplement-info"],
+    ["(modals)", "modal", "supplement"],
+    ["(modals)", "modal", "my-supplements"],
+  ]) {
+    assert.equal(
+      getSubscriptionRouteAccessPolicy(segments).requiresActiveEntitlement,
+      false,
+      segments.join("/")
+    );
+  }
 });
 
 test("origin=app paywall continues to app for active entitlement", () => {

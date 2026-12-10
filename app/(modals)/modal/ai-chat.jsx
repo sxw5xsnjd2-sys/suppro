@@ -41,10 +41,8 @@ import {
   getEffectiveEntries,
   getMetricSource,
 } from "@/features/health/selectors";
-import {
-  getAccessTokenOrCreateSession,
-  supabase as publicSupabase,
-} from "@src/lib/supabase";
+import { getAccessTokenOrCreateSession } from "@src/lib/supabase";
+import { fetchPremiumContent } from "@src/data/premiumContentApi";
 import { normalizeEdgeFunctionError } from "@src/lib/edgeFunctionErrors";
 import { SUPABASE_URL } from "@src/lib/runtimeConfig";
 import {
@@ -438,13 +436,7 @@ export function AiChatScreen({ presentation = "screen" }) {
 
     let active = true;
 
-    publicSupabase
-      .from("supplements")
-      .select(
-        "id, name, status, evidence_score, supplement_benefits(label, supplement_name, score, icon)"
-      )
-      .in("status", ["approved", "pending"])
-      .limit(500)
+    fetchPremiumContent("evidence_catalog")
       .then(({ data, error: queryError }) => {
         if (!active) return;
         if (queryError) {

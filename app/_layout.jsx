@@ -45,10 +45,17 @@ import {
   setSupplementReminderAccount,
   subscribeSupplementTrackerOpen,
 } from "@/features/reminders/supplementReminders";
+import {
+  initializePublicStackSync,
+  setPublicStackAccount,
+} from "@/features/stacks/publicStack";
 import { GlobalToast } from "@/components/common/ui/GlobalToast";
+import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
+import { clearProductRankingSessionCache } from "@/features/supplements/productRankingSessionCache";
 import { hasNonAnonymousUser } from "@src/lib/authState";
 import {
   getOnboardingGateState,
+  ONBOARDING_GATE_STATES,
   subscribeOnboardingGateChange,
 } from "@src/lib/onboarding";
 import {
@@ -67,20 +74,19 @@ WebBrowser.maybeCompleteAuthSession();
 SplashScreen.preventAutoHideAsync();
 
 initializeSupplementReminders();
+initializePublicStackSync();
 
 export const unstable_settings = {
   anchor: "(tabs)",
 };
 
-const FALLBACK_GATE_STATE = "needs_questions";
+const FALLBACK_GATE_STATE = ONBOARDING_GATE_STATES.NEEDS_INTRO;
 // Lets the home screen settle before the one-time notification prompt.
 const REMINDER_PERMISSION_PROMPT_DELAY_MS = 1200;
-const ONBOARDING_PAYWALL_TRANSITION_GATE_STATES = new Set([
-  "needs_questions",
-  "needs_rating",
-  "needs_apple_health",
-  "needs_referral_source",
-  "needs_paywall",
+// Signed in, finishing the short profile setup.
+const SIGNED_IN_SETUP_GATE_STATES = new Set([
+  ONBOARDING_GATE_STATES.NEEDS_PROFILE,
+  ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH,
 ]);
 
 async function resolveAccountScopedStores(sessionUser) {
@@ -149,7 +155,7 @@ function routeMatchesNavigationHandoffTarget({
 function RootNavigator() {
   const segments = useSegments();
   const params = useGlobalSearchParams();
-  useRevenueCat();
+  const { premiumActive } = useRevenueCat();
   const [gateState, setGateState] = useState(null);
   const [gateResolved, setGateResolved] = useState(false);
   const [activeNavigationHandoff, setActiveNavigationHandoff] = useState(() =>
@@ -174,10 +180,6 @@ function RootNavigator() {
     ? params.origin[0]
     : params.origin;
   const isRetakeOnboarding = isOnboardingRoute && modeParam === "retake";
-  const isBuildingOnboardingRoute =
-    isOnboardingRoute && stepParam === "building";
-  const isOnboardingPaywallRoute =
-    isOnboardingRoute && !isRetakeOnboarding && stepParam === "paywall";
   const isAppSubscriptionGateRoute =
     isOnboardingRoute &&
     !isRetakeOnboarding &&
@@ -210,6 +212,18 @@ function RootNavigator() {
           setSupplementReminderAccount(
             nextState === "complete" ? scopedUser?.id ?? null : null,
           );
+          // The profile step claims a username and photo, so the public Stack
+          // and allowances follow the account from then on.
+          const signedInAccountId =
+            nextState === "complete" || SIGNED_IN_SETUP_GATE_STATES.has(nextState)
+              ? scopedUser?.id ?? null
+              : null;
+          setPublicStackAccount(signedInAccountId);
+          const accessAccountId = signedInAccountId;
+          if (useAccountAccessStore.getState().accountId !== accessAccountId) {
+            clearProductRankingSessionCache();
+          }
+          useAccountAccessStore.getState().setAccount(accessAccountId);
           setGateState(nextState);
         }
         if (nextState === "complete") {
@@ -268,26 +282,42 @@ function RootNavigator() {
     [],
   );
 
+  // Free allowances and the server's view of Premium follow the signed-in
+  // account; when RevenueCat reports a change (purchase, restore, expiry) the
+  // server re-checks rather than waiting for its cache to lapse.
+  const accessAccountId = useAccountAccessStore((state) => state.accountId);
+  useEffect(() => {
+    if (!accessAccountId) return;
+    useAccountAccessStore.getState().refresh({
+      force: true,
+      refreshEntitlement: premiumActive === true,
+    });
+  }, [accessAccountId, premiumActive]);
+
   const effectiveGateState = useMemo(() => {
     if (
       !IS_APPLE_HEALTH_SUPPORTED_PLATFORM &&
-      gateState === "needs_apple_health"
+      gateState === ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH
     ) {
-      return "needs_paywall";
+      return ONBOARDING_GATE_STATES.COMPLETE;
     }
 
     return gateState;
   }, [gateState]);
 
+  // The short onboarding: intro slides -> create account (or log in) -> missing
+  // profile details -> optional Apple Health (iOS) -> the free home screen.
+  // Old step links (rating, referral, paywall, book offer) are no longer
+  // routes here, so they fall through to whichever of these applies.
   const gatedHref = useMemo(() => {
     const gatedRoutes = {
-      needs_questions: "/onboarding?mode=first_run",
-      needs_rating: "/onboarding?mode=first_run&step=rating",
-      needs_apple_health: "/onboarding?mode=first_run&step=apple-health",
-      needs_referral_source: "/onboarding?mode=first_run&step=referral-source",
-      needs_paywall: "/onboarding?mode=first_run&step=paywall",
-      needs_signup: "/login?mode=create",
-      needs_login: "/login?mode=login",
+      [ONBOARDING_GATE_STATES.NEEDS_INTRO]: "/onboarding?mode=first_run",
+      [ONBOARDING_GATE_STATES.NEEDS_SIGNUP]: "/login?mode=create",
+      [ONBOARDING_GATE_STATES.NEEDS_LOGIN]: "/login?mode=login",
+      [ONBOARDING_GATE_STATES.NEEDS_PROFILE]:
+        "/onboarding?mode=first_run&step=profile",
+      [ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH]:
+        "/onboarding?mode=first_run&step=apple-health",
     };
 
     return gatedRoutes[effectiveGateState];
@@ -322,18 +352,7 @@ function RootNavigator() {
   const isOnRequiredGateRoute = useMemo(() => {
     if (!effectiveGateState) return false;
 
-    if (effectiveGateState === "complete") {
-      return true;
-    }
-
-    if (isLoginRoute || isVerifyEmailRoute || isResetPasswordRoute) {
-      return true;
-    }
-
-    if (
-      isOnboardingPaywallRoute &&
-      ONBOARDING_PAYWALL_TRANSITION_GATE_STATES.has(effectiveGateState)
-    ) {
+    if (effectiveGateState === ONBOARDING_GATE_STATES.COMPLETE) {
       return true;
     }
 
@@ -341,67 +360,33 @@ function RootNavigator() {
       return true;
     }
 
-    if (effectiveGateState === "needs_login") {
-      return isLoginRoute;
+    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_PROFILE) {
+      return isOnboardingRoute && !isRetakeOnboarding && stepParam === "profile";
     }
 
-    if (effectiveGateState === "needs_questions") {
+    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH) {
       return (
-        (isOnboardingRoute &&
-          !isRetakeOnboarding &&
-          (!stepParam || isBuildingOnboardingRoute)) ||
+        isOnboardingRoute && !isRetakeOnboarding && stepParam === "apple-health"
+      );
+    }
+
+    // Signed out: sign-in, sign-up, email verification and password reset
+    // stay reachable from any of these states.
+    if (isLoginRoute || isVerifyEmailRoute || isResetPasswordRoute) {
+      return true;
+    }
+
+    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_INTRO) {
+      return (
+        (isOnboardingRoute && !isRetakeOnboarding && !stepParam) ||
         isOnboardingScannerFlow
       );
-    }
-
-    if (effectiveGateState === "needs_signup") {
-      return isLoginRoute;
-    }
-
-    if (effectiveGateState === "needs_rating") {
-      return (
-        (isOnboardingRoute &&
-          !isRetakeOnboarding &&
-          (stepParam === "rating" || isBuildingOnboardingRoute)) ||
-        isOnboardingScannerFlow
-      );
-    }
-
-    if (effectiveGateState === "needs_apple_health") {
-      return (
-        (isOnboardingRoute &&
-          !isRetakeOnboarding &&
-          (stepParam === "apple-health" || isBuildingOnboardingRoute)) ||
-        isOnboardingScannerFlow
-      );
-    }
-
-    if (effectiveGateState === "needs_referral_source") {
-      return (
-        isOnboardingRoute &&
-        !isRetakeOnboarding &&
-        stepParam === "referral-source"
-      );
-    }
-
-    if (effectiveGateState === "needs_paywall") {
-      return (
-        isOnboardingRoute &&
-        !isRetakeOnboarding &&
-        (stepParam === "paywall" || stepParam === "book-offer")
-      );
-    }
-
-    if (!isOnboardingRoute || isRetakeOnboarding) {
-      return isOnboardingScannerFlow;
     }
 
     return false;
   }, [
     effectiveGateState,
-    isBuildingOnboardingRoute,
     isLoginRoute,
-    isOnboardingPaywallRoute,
     isOnboardingRoute,
     isOnboardingScannerFlow,
     isResetPasswordRoute,
@@ -421,8 +406,18 @@ function RootNavigator() {
     if (activeNavigationHandoff.blocking) {
       if (
         activeNavigationHandoff.reason === NAVIGATION_HANDOFFS.AUTH_SUCCESS.reason &&
-        effectiveGateState === "complete" &&
+        effectiveGateState === ONBOARDING_GATE_STATES.COMPLETE &&
         matchesNavigationHandoffTarget
+      ) {
+        clearNavigationHandoff(activeNavigationHandoff.reason);
+        return;
+      }
+
+      // Signing in can land on the profile or Apple Health step first.
+      if (
+        activeNavigationHandoff.reason === NAVIGATION_HANDOFFS.AUTH_SUCCESS.reason &&
+        SIGNED_IN_SETUP_GATE_STATES.has(effectiveGateState) &&
+        isOnRequiredGateRoute
       ) {
         clearNavigationHandoff(activeNavigationHandoff.reason);
         return;
@@ -431,39 +426,17 @@ function RootNavigator() {
       if (
         activeNavigationHandoff.reason ===
           NAVIGATION_HANDOFFS.ACCOUNT_DELETION.reason &&
-        effectiveGateState === "needs_questions" &&
+        effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_INTRO &&
         matchesNavigationHandoffTarget
       ) {
         clearNavigationHandoff(activeNavigationHandoff.reason);
       }
-
-      return;
-    }
-
-    if (!matchesNavigationHandoffTarget) {
-      return;
-    }
-
-    if (
-      activeNavigationHandoff.reason ===
-        NAVIGATION_HANDOFFS.APPLE_HEALTH_NEXT.reason &&
-      effectiveGateState === "needs_referral_source"
-    ) {
-      clearNavigationHandoff(activeNavigationHandoff.reason);
-      return;
-    }
-
-    if (
-      activeNavigationHandoff.reason ===
-        NAVIGATION_HANDOFFS.REFERRAL_SOURCE_NEXT.reason &&
-      effectiveGateState === "needs_paywall"
-    ) {
-      clearNavigationHandoff(activeNavigationHandoff.reason);
     }
   }, [
     activeNavigationHandoff,
     effectiveGateState,
     gateResolved,
+    isOnRequiredGateRoute,
     matchesNavigationHandoffTarget,
   ]);
 

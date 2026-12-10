@@ -15,6 +15,10 @@ import { useIsFocused } from "@react-navigation/native";
 import { router, useLocalSearchParams } from "expo-router";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
+import {
+  formatScanAllowanceLabel,
+  METERED_FEATURES,
+} from "@/features/subscriptions/featureAccess";
 import { leaveScannerScreen } from "@/features/scanner/navigation";
 import { buildScannedSupplementPayload } from "@/features/scanner/buildScannedSupplementPayload";
 import {
@@ -131,10 +135,11 @@ async function saveUsableScanHistory({
 
 export default function ScannerScreen() {
   const {
-    hasActiveAccess,
-    isResolved,
     openSubscriptionPaywall,
+    refreshAccountAccess,
+    requireMeteredAccess,
     requireSubscriptionAccess,
+    scanAccess,
   } = useSubscriptionAccess();
   const params = useLocalSearchParams();
   const isFocused = useIsFocused();
@@ -176,7 +181,8 @@ export default function ScannerScreen() {
     resetScan();
     setHasScanned(false);
     hasScannedRef.current = false;
-  }, [isFocused, resetScan]);
+    refreshAccountAccess();
+  }, [isFocused, refreshAccountAccess, resetScan]);
 
   useEffect(() => {
     setPermissionState(permission);
@@ -190,13 +196,16 @@ export default function ScannerScreen() {
     );
   }, []);
 
+  // Scanning is free within the monthly allowance. When the server reports
+  // it used up (another device may have spent it), the scan is discarded with
+  // no lookup done and the paywall is offered.
   useEffect(() => {
-    if (hasActiveAccess || !isResolved) {
-      return;
-    }
-
-    openSubscriptionPaywall({ replace: true });
-  }, [hasActiveAccess, isResolved, openSubscriptionPaywall]);
+    if (scannerStatus !== "quota_exceeded") return;
+    resetScan();
+    setHasScanned(false);
+    hasScannedRef.current = false;
+    openSubscriptionPaywall();
+  }, [openSubscriptionPaywall, resetScan, scannerStatus]);
 
   useEffect(() => {
     if (!isFocused || !permission || hasRequestedRef.current) return;
@@ -215,6 +224,7 @@ export default function ScannerScreen() {
     );
   }, [permission]);
   const isProcessingScan = hasScanned || scannerStatus === "processing";
+  const scanAllowanceLabel = formatScanAllowanceLabel(scanAccess);
   const showProductNotFoundPopup = scannerStatus === "not_found";
   const showScannerErrorPopup = scannerStatus === "error";
   const productNotFoundMessage =
@@ -265,7 +275,10 @@ export default function ScannerScreen() {
   };
 
   const handleManualBarcodeSubmit = async () => {
-    if (!requireSubscriptionAccess("scanner")) {
+    if (
+      !requireSubscriptionAccess("scanner") ||
+      !requireMeteredAccess(METERED_FEATURES.SCAN)
+    ) {
       return;
     }
 
@@ -364,11 +377,14 @@ export default function ScannerScreen() {
   };
 
   const handleBarcodeScanned = async (event) => {
-    if (!requireSubscriptionAccess("scanner")) {
+    if (!isFocused || hasScannedRef.current || hasScanned) return;
+
+    if (
+      !requireSubscriptionAccess("scanner") ||
+      !requireMeteredAccess(METERED_FEATURES.SCAN)
+    ) {
       return;
     }
-
-    if (!isFocused || hasScannedRef.current || hasScanned) return;
 
     const expectedScanSessionId =
       useScannerStore.getState().scanSessionId + 1;
@@ -461,10 +477,6 @@ export default function ScannerScreen() {
       console.warn("[scanner] failed to pause preview", error);
     });
   };
-
-  if (!hasActiveAccess) {
-    return <View style={styles.screen} />;
-  }
 
   if (!CameraView) {
     return (
@@ -578,6 +590,19 @@ export default function ScannerScreen() {
           >
             Center the barcode inside the frame. We&apos;ll do the rest.
           </Text>
+          {scanAllowanceLabel && !manualEntryOpen ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint="Opens SUPPRO Premium for unlimited scans"
+              onPress={() => openSubscriptionPaywall()}
+              style={({ pressed }) => [
+                styles.allowancePill,
+                pressed && styles.allowancePillPressed,
+              ]}
+            >
+              <Text style={styles.allowanceText}>{scanAllowanceLabel}</Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
@@ -889,6 +914,23 @@ const styles = StyleSheet.create({
   },
   descriptionHidden: {
     opacity: 0,
+  },
+  allowancePill: {
+    marginTop: spacing.sm,
+    minHeight: 36,
+    justifyContent: "center",
+    paddingHorizontal: spacing.md,
+    borderRadius: 999,
+    backgroundColor: "rgba(0,0,0,0.45)",
+  },
+  allowancePillPressed: {
+    opacity: 0.75,
+  },
+  allowanceText: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: "#FFFFFF",
+    fontFamily: typography.fontFamily.bodySemiBold,
   },
   fallbackScreen: {
     flex: 1,

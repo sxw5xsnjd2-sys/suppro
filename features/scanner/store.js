@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import {
   canonicalizeBarcodeType,
-  fetchOpenFoodFactsProduct,
   isRetailBarcodeType,
   isValidBarcode,
   normalizeBarcode,
@@ -11,8 +10,13 @@ import {
 } from "@src/data/getLocalBarcodeScanProduct";
 import { buildScanDebugMetadata } from "@src/data/dsldSourceDecision";
 import { maybeFetchDsldScanMatch } from "@src/data/getDsldScanProduct";
-import { fetchEanSearchProduct } from "@src/data/getEanSearchProduct";
-import { fetchGoUpcProduct } from "@src/data/getGoUpcProduct";
+import {
+  beginBarcodeScan,
+  completeBarcodeScan,
+  createScanOperationId,
+  lookupBarcodeProviders,
+  releaseBarcodeScan,
+} from "@src/data/scanBarcodeApi";
 import { fetchIngredientMatchCatalog } from "@src/data/getIngredientMatchCatalog";
 import {
   persistDsldProduct,
@@ -29,6 +33,7 @@ import { supabase } from "@src/lib/supabase";
 import {
   buildPartialProductDetailFailure,
   createScannerFailure,
+  isScanQuotaExceededFailure,
   normalizeBarcodeScanFailure,
   normalizePhotoRescueFailure,
   SCANNER_FAILURE_CATEGORIES,
@@ -64,6 +69,10 @@ const PROVISIONAL_BARCODE_SOURCE_CONFIG = {
   open_food_facts: {
     source: "open_food_facts",
     unverifiedStatus: "open_food_facts_unverified",
+  },
+  healthcare_api: {
+    source: "healthcare_api",
+    unverifiedStatus: "healthcare_api_unverified",
   },
 };
 
@@ -109,6 +118,15 @@ function getProvisionalBarcodeSource(product) {
     )
   ) {
     return "open_food_facts";
+  }
+
+  if (
+    values.some(
+      (value) =>
+        value === "healthcare_api" || value.includes("healthcare_api_unverified"),
+    )
+  ) {
+    return "healthcare_api";
   }
 
   return null;
@@ -249,6 +267,9 @@ function createInitialState() {
     permissionState: null,
     scanSessionId: 0,
     scanRequestId: null,
+    // The monthly-allowance operation for this scan (see scanBarcodeApi.js).
+    // Photo rescue of the same product continues it.
+    scanOperationId: null,
     latencyTraceId: null,
     barcode: "",
     barcodeType: null,
@@ -789,12 +810,17 @@ export const useScannerStore = create((set, get) => ({
         : null,
     })),
 
+  // Leaving a scan without a result returns its held free scan. A scan that
+  // already succeeded is never released, so this is safe after a success.
   resetScan: () =>
-    set((state) => ({
-      ...createInitialState(),
-      permissionState: state.permissionState,
-      scanSessionId: state.scanSessionId,
-    })),
+    set((state) => {
+      releaseBarcodeScan(state.scanOperationId);
+      return {
+        ...createInitialState(),
+        permissionState: state.permissionState,
+        scanSessionId: state.scanSessionId,
+      };
+    }),
 
   resetPhotoRescueState: () =>
     set((state) => ({
@@ -813,6 +839,12 @@ export const useScannerStore = create((set, get) => ({
     const scanRequestId =
       trimString(options?.scanRequestId) ||
       createScanRequestId(nextScanSessionId);
+    // Each processBarcode call is a new scan with its own allowance operation.
+    const previousScanOperationId = get().scanOperationId;
+    const scanOperationId = createScanOperationId();
+    if (previousScanOperationId) {
+      releaseBarcodeScan(previousScanOperationId);
+    }
     const latencyTrace = createLatencyTrace({
       traceId:
         trimString(options?.latencyTraceId) ||
@@ -856,6 +888,7 @@ export const useScannerStore = create((set, get) => ({
         error: invalid.error,
         scanSessionId: nextScanSessionId,
         scanRequestId,
+        scanOperationId: null,
         latencyTraceId: latencyTrace.traceId,
         barcode: nextBarcode,
         barcodeType: nextBarcodeType,
@@ -888,6 +921,7 @@ export const useScannerStore = create((set, get) => ({
       error: null,
       scanSessionId: nextScanSessionId,
       scanRequestId,
+      scanOperationId,
       latencyTraceId: latencyTrace.traceId,
       barcode: nextBarcode,
       barcodeType: nextBarcodeType,
@@ -917,6 +951,40 @@ export const useScannerStore = create((set, get) => ({
       let dsldCacheHit = false;
       let dsldConfidence = null;
       const lookupFailures = [];
+
+      // Admission: a free member with no scans left gets the paywall before
+      // any lookup. "succeeded" means the server found the product in the
+      // catalogue and has already counted the scan.
+      const admission = await latencyTrace.measure(
+        "scan_admission",
+        () =>
+          beginBarcodeScan({
+            operationId: scanOperationId,
+            barcode: nextBarcode,
+            barcodeType: nextBarcodeType,
+          }),
+        { provider: "scan_barcode" },
+      );
+      let scanFinalized = admission?.status === "succeeded";
+      const scanMetered = admission?.status === "reserved" || scanFinalized;
+      const recordSuccessfulScan = async (source) => {
+        if (!scanMetered || scanFinalized) return;
+        scanFinalized = true;
+        try {
+          await completeBarcodeScan({
+            operationId: scanOperationId,
+            barcode: nextBarcode,
+            barcodeType: nextBarcodeType,
+            source,
+          });
+        } catch (completionError) {
+          logBuildAwareDiagnostic(
+            "warn",
+            "[scanner] could not record the successful scan",
+            { developmentDetails: { code: trimString(completionError?.code) || null } },
+          );
+        }
+      };
 
       const finishMasterLookup = latencyTrace.start(
         "master_database_lookup",
@@ -1035,10 +1103,15 @@ export const useScannerStore = create((set, get) => ({
               );
               let goUpcCosmetics;
               try {
-                goUpcCosmetics = await fetchGoUpcProduct(
-                  nextBarcode,
-                  nextBarcodeType,
-                );
+                goUpcCosmetics =
+                  (
+                    await lookupBarcodeProviders({
+                      operationId: scanOperationId,
+                      barcode: nextBarcode,
+                      barcodeType: nextBarcodeType,
+                      purpose: "image",
+                    })
+                  )?.product ?? null;
                 finishGoUpcCosmetics({
                   found: Boolean(goUpcCosmetics),
                   success: true,
@@ -1080,182 +1153,81 @@ export const useScannerStore = create((set, get) => ({
           );
           extractionSource = "dsld";
           logScannerSource("dsld", product);
-        } else {
-          try {
-            logScanTiming(scanRequestId, "fallback_lookup_started", {
-              fallback: "go_upc",
-            });
-            const finishGoUpc = latencyTrace.start("external_provider_call", {
-              provider: "go_upc",
-            });
-            try {
-              product = await fetchGoUpcProduct(
-                nextBarcode,
-                nextBarcodeType,
-              );
-              finishGoUpc({ found: Boolean(product), success: true });
-            } catch (error) {
-              finishGoUpc({ success: false, error });
-              throw error;
-            }
-            if (product) {
-              product = await latencyTrace.measure(
-                "product_persistence",
-                () =>
-                  persistProvisionalGoUpcProduct(
-                    product,
-                    nextBarcodeType,
-                    latencyTrace,
-                  ),
-                { provider: "supabase", source: "go_upc" },
-              );
-              product = {
-                ...product,
-                hasIncompleteDetails: true,
-              };
-              extractionSource =
-                trimString(product?.scanDataSource) || "go_upc";
-              logScannerSource(extractionSource, product);
-            }
-          } catch (goUpcError) {
-            lookupFailures.push(goUpcError);
-            logBuildAwareDiagnostic(
-              "warn",
-              "[scanner] Go-UPC lookup failed after DSLD miss",
-              {
-                developmentDetails: {
-                  message:
-                    typeof goUpcError?.message === "string"
-                      ? goUpcError.message
-                      : "Unknown error",
-                },
-              },
-            );
-          }
-
-          if (!product) {
-            try {
-              logScanTiming(scanRequestId, "fallback_lookup_started", {
-                fallback: "ean_search",
-              });
-              const finishEanSearch = latencyTrace.start(
-                "external_provider_call",
-                { provider: "ean_search" },
-              );
-              try {
-                product = await fetchEanSearchProduct(
-                  nextBarcode,
-                  nextBarcodeType,
-                );
-                finishEanSearch({ found: Boolean(product), success: true });
-              } catch (error) {
-                finishEanSearch({ success: false, error });
-                throw error;
-              }
-              if (product) {
-                product = await latencyTrace.measure(
-                  "product_persistence",
-                  () =>
-                    persistProvisionalGoUpcProduct(
-                      product,
-                      nextBarcodeType,
-                      latencyTrace,
-                    ),
-                  { provider: "supabase", source: "ean_search" },
-                );
-                product = {
-                  ...product,
-                  hasIncompleteDetails: true,
-                };
-                extractionSource =
-                  trimString(product?.scanDataSource) || "ean_search";
-                logScannerSource(extractionSource, product);
-              }
-            } catch (eanSearchError) {
-              lookupFailures.push(eanSearchError);
-              logBuildAwareDiagnostic(
-                "warn",
-                "[scanner] EAN-Search lookup failed after Go-UPC miss",
-                {
-                  developmentDetails: {
-                    message:
-                      typeof eanSearchError?.message === "string"
-                        ? eanSearchError.message
-                        : "Unknown error",
-                  },
-                },
-              );
-            }
-          }
         }
       }
 
+      // Healthcare API, Go-UPC, EAN-Search and Open Food Facts are called by
+      // the scan-barcode Edge Function, which holds their credentials and
+      // stops at the first provider with the product.
       if (!product && retailBarcode) {
         try {
           logScanTiming(scanRequestId, "fallback_lookup_started", {
-            fallback: "open_food_facts",
+            fallback: "server_providers",
           });
-          const finishOpenFoodFacts = latencyTrace.start(
-            "external_provider_call",
-            { provider: "open_food_facts" },
-          );
+          const finishProviders = latencyTrace.start("external_provider_call", {
+            provider: "scan_barcode",
+          });
+          let providerResult;
           try {
-            product = await fetchOpenFoodFactsProduct(
-              nextBarcode,
-              nextBarcodeType,
-            );
-            finishOpenFoodFacts({ found: Boolean(product), success: true });
+            providerResult = await lookupBarcodeProviders({
+              operationId: scanOperationId,
+              barcode: nextBarcode,
+              barcodeType: nextBarcodeType,
+            });
+            finishProviders({ found: Boolean(providerResult), success: true });
           } catch (error) {
-            finishOpenFoodFacts({ success: false, error });
+            finishProviders({ success: false, error });
             throw error;
           }
-          offFound = Boolean(product);
-          offQuality = product
-            ? trimString(product?.ingredientsText)
-              ? "ingredient_text"
-              : "metadata_only"
-            : "missing";
-          if (product) {
+          if (providerResult?.product) {
+            const providerSource =
+              trimString(providerResult.product.scanDataSource) ||
+              trimString(providerResult.provider) ||
+              "go_upc";
+            scanFinalized = scanFinalized || providerResult.finalized;
             product = await latencyTrace.measure(
               "product_persistence",
               () =>
                 persistProvisionalGoUpcProduct(
-                  product,
+                  providerResult.product,
                   nextBarcodeType,
                   latencyTrace,
                 ),
-              { provider: "supabase", source: "open_food_facts" },
+              { provider: "supabase", source: providerSource },
             );
             product = {
               ...product,
               hasIncompleteDetails: true,
             };
-            product = await latencyTrace.measure(
-              "product_image_enrichment",
-              () => maybeApplyImageFallback(product),
-              { provider: "enrich_product_image" },
-            );
+            if (providerSource === "open_food_facts") {
+              offFound = true;
+              offQuality = trimString(providerResult.product.ingredientsText)
+                ? "ingredient_text"
+                : "metadata_only";
+              product = await latencyTrace.measure(
+                "product_image_enrichment",
+                () => maybeApplyImageFallback(product),
+                { provider: "enrich_product_image" },
+              );
+            }
             extractionSource =
-              trimString(product?.scanDataSource) || "open_food_facts";
-            logScannerSource("open_food_facts", product);
+              trimString(product?.scanDataSource) || providerSource;
+            logScannerSource(extractionSource, product);
           }
-        } catch (openFoodFactsError) {
-          lookupFailures.push(openFoodFactsError);
-          offFound = false;
-          offQuality = "missing";
+        } catch (providerError) {
+          if (isScanQuotaExceededFailure(providerError)) {
+            throw providerError;
+          }
+          lookupFailures.push(providerError);
           logBuildAwareDiagnostic(
             "warn",
-            "[scanner] Open Food Facts lookup failed after database provider misses",
+            "[scanner] product data providers failed after database misses",
             {
               developmentDetails: {
-                status:
-                  typeof openFoodFactsError?.status === "number"
-                    ? openFoodFactsError.status
-                    : null,
-                code: trimString(openFoodFactsError?.code) || null,
+                code: trimString(providerError?.code) || null,
                 message:
-                  typeof openFoodFactsError?.message === "string"
-                    ? openFoodFactsError.message
+                  typeof providerError?.message === "string"
+                    ? providerError.message
                     : "Unknown error",
               },
             },
@@ -1401,6 +1373,7 @@ export const useScannerStore = create((set, get) => ({
       }
 
       if (isVerifiedMasterBarcodeProduct(product)) {
+        await recordSuccessfulScan(extractionSource || "catalog");
         set(() => ({
           status: "success",
           error: null,
@@ -1462,6 +1435,7 @@ export const useScannerStore = create((set, get) => ({
           logTiming: logScanTiming,
         });
 
+      await recordSuccessfulScan(extractionSource === "dsld" ? "dsld" : "provider");
       set(() => ({
         status: "success",
         error: null,
@@ -1523,6 +1497,11 @@ export const useScannerStore = create((set, get) => ({
       return get();
     } catch (error) {
       const normalized = normalizeBarcodeScanFailure(error);
+      // A product that wasn't found can still be rescued with photos as the
+      // same scan, so its held scan is kept; other failures return it now.
+      if (normalized.status !== "not_found") {
+        releaseBarcodeScan(scanOperationId);
+      }
 
       set(() => ({
         status: normalized.status,
@@ -1616,7 +1595,13 @@ export const useScannerStore = create((set, get) => ({
       throw error;
     }
 
+    // Improving a product opened from its page (not straight after a barcode
+    // scan) is a new photo scan; retries of it reuse the same operation.
+    const scanOperationId =
+      currentState.scanOperationId || createScanOperationId();
+
     set(() => ({
+      scanOperationId,
       photoRescueStatus: "processing",
       photoRescueError: null,
     }));
@@ -1637,6 +1622,7 @@ export const useScannerStore = create((set, get) => ({
           currentProduct: currentState.product,
           ingredientsImage,
           productImage,
+          scanOperationId,
         },
         { telemetry: latencyTrace },
       );

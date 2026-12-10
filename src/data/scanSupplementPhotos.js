@@ -441,8 +441,11 @@ export async function scanSupplementPhotos(payload, options = {}) {
       category:
         response.status === 401
           ? SCANNER_FAILURE_CATEGORIES.authSessionRequired
+          : response.status === 409
+          ? SCANNER_FAILURE_CATEGORIES.expiredScanSession
           : normalizedError.isQuotaLimited ||
             response.status === 400 ||
+            response.status === 402 ||
             response.status === 413 ||
             response.status === 422 ||
             response.status === 429

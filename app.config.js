@@ -18,6 +18,12 @@ module.exports = ({ config }) => {
       : plugin === "expo-camera"
   );
 
+  const hasImagePickerPlugin = existingPlugins.some((plugin) =>
+    Array.isArray(plugin)
+      ? plugin[0] === "expo-image-picker"
+      : plugin === "expo-image-picker"
+  );
+
   const hasWebBrowserPlugin = existingPlugins.some((plugin) =>
     Array.isArray(plugin)
       ? plugin[0] === "expo-web-browser"
@@ -54,6 +60,23 @@ module.exports = ({ config }) => {
     ]);
   }
 
+  // Listed explicitly so Expo doesn't auto-apply it with defaults, which would
+  // add Android's RECORD_AUDIO. Only the photo library is used (no camera
+  // capture); the camera string matches expo-camera's above. Keep this after
+  // expo-camera so expo-camera's iOS microphone string is kept.
+  if (!hasImagePickerPlugin) {
+    plugins.push([
+      "expo-image-picker",
+      {
+        photosPermission:
+          "Allow $(PRODUCT_NAME) to access your photos so you can choose a profile picture.",
+        cameraPermission:
+          "Allow $(PRODUCT_NAME) to access your camera to scan food barcodes and ingredients.",
+        microphonePermission: false,
+      },
+    ]);
+  }
+
   if (!hasWebBrowserPlugin) {
     plugins.push("expo-web-browser");
   }
@@ -82,11 +105,6 @@ module.exports = ({ config }) => {
       ...config.extra,
       supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL ?? "",
       supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? "",
-      goUpcApiKey:
-        process.env.EXPO_PUBLIC_GO_UPC_API_KEY ??
-        process.env.GO_UPC_API_KEY ??
-        "",
-      eanSearchToken: process.env.EXPO_PUBLIC_EAN_SEARCH_TOKEN ?? "",
       revenueCat: {
         appleApiKey: process.env.EXPO_PUBLIC_REVENUECAT_APPLE_API_KEY ?? "",
         googleApiKey: process.env.EXPO_PUBLIC_REVENUECAT_GOOGLE_API_KEY ?? "",

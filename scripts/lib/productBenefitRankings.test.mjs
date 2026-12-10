@@ -34,8 +34,8 @@ async function loadClientModule() {
       contractUrl,
     )
     .replace(
-      'import { supabase } from "@src/lib/supabase";',
-      "const supabase = null;",
+      'import { fetchPremiumContent } from "@src/data/premiumContentApi";',
+      "const fetchPremiumContent = null;",
     );
   return import(dataUrlForSource(source));
 }

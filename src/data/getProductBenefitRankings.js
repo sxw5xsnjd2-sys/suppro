@@ -4,7 +4,15 @@ import {
   normalizeProductRankingPage,
   PRODUCT_RANKING_PAGE_LIMIT,
 } from "@/features/supplements/productRankingContract";
-import { supabase } from "@src/lib/supabase";
+import { fetchPremiumContent } from "@src/data/premiumContentApi";
+
+// Product rankings are Premium-only: get_product_benefit_rankings() is no
+// longer executable by the app's database roles, so the default client goes
+// through premium-content, which checks the entitlement server-side.
+const premiumRankingClient = {
+  rpc: (_functionName, args) =>
+    fetchPremiumContent("product_benefit_rankings", { args }),
+};
 
 function trimString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -64,7 +72,7 @@ export async function getProductBenefitRankingPage({
   benefitLabel,
   cursor = null,
   limit = PRODUCT_RANKING_PAGE_LIMIT,
-  client = supabase,
+  client = premiumRankingClient,
 } = {}) {
   const args = buildProductRankingRpcArgs({
     benefitLabel,

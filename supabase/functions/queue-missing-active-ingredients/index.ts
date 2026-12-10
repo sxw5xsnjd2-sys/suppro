@@ -3,7 +3,6 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
 import {
   authenticateSupabaseUser,
-  assertActiveRevenueCatEntitlement,
 } from "../_shared/revenuecat.ts";
 import { validateQueueMissingActiveIngredientsRequest } from "../_shared/queue-missing-active-ingredients-policy.js";
 
@@ -123,24 +122,18 @@ Deno.serve(async (req) => {
       adminSupabase,
       authHeader,
     });
-    if (!authenticatedUser.ok) {
+    if (authenticatedUser.ok === false) {
       return jsonResponse(authenticatedUser.body, authenticatedUser.status);
     }
 
     const authenticatedUserId = authenticatedUser.user.id;
-    const entitlementAccess = await assertActiveRevenueCatEntitlement({
-      userId: authenticatedUserId,
-    });
-    if (!entitlementAccess.ok) {
-      return jsonResponse(entitlementAccess.body, entitlementAccess.status);
-    }
-
+    // Free scans queue missing ingredients too; the rate limit below applies.
     const quotaAccess = await enforceEdgeFunctionQuota({
       adminSupabase,
       policyKey: "queue-missing-active-ingredients",
       userId: authenticatedUserId,
     });
-    if (!quotaAccess.ok) {
+    if (quotaAccess.ok === false) {
       return jsonResponse(
         quotaAccess.body,
         quotaAccess.status,

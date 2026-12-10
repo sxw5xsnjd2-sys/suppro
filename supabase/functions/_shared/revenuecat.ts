@@ -99,6 +99,79 @@ export async function authenticateSupabaseUser({
   }) as SupabaseAuthResult
 }
 
+function getEntitlementExpiry(entitlement: Record<string, unknown> | null) {
+  const expiresAt = parseTimestamp(entitlement?.expires_date);
+  const gracePeriodExpiresAt = parseTimestamp(
+    entitlement?.grace_period_expires_date
+  );
+  const latestExpiry = Math.max(expiresAt ?? -1, gracePeriodExpiresAt ?? -1);
+  return latestExpiry < 0 ? null : latestExpiry;
+}
+
+// Distinguishes "no active entitlement" from "couldn't ask RevenueCat", so an
+// outage is never treated as proof that a subscriber is on the free tier.
+// Active follows RevenueCat's own rules: trials, grace periods and lifetime
+// (no expiry) grants all count.
+export async function fetchRevenueCatEntitlementState({
+  userId,
+  timeoutMs = 6000,
+}: {
+  userId: string;
+  timeoutMs?: number;
+}): Promise<
+  | { ok: true; active: boolean; expiresAt: number | null }
+  | { ok: false; reason: string }
+> {
+  const revenueCatSecretApiKey = getRevenueCatSecretApiKey();
+  if (!revenueCatSecretApiKey) {
+    logRevenueCatEntitlementError("[revenuecat] missing secret API key");
+    return { ok: false, reason: "missing_secret" };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `${REVENUECAT_API_BASE}/subscribers/${encodeURIComponent(userId)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${revenueCatSecretApiKey}`,
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+  } catch {
+    logRevenueCatEntitlementError("[revenuecat] entitlement request failed");
+    return { ok: false, reason: "network_error" };
+  }
+
+  if (!response.ok) {
+    await response.text().catch(() => "");
+    logRevenueCatEntitlementError("[revenuecat] entitlement check failed", {
+      status: response.status,
+    });
+    return { ok: false, reason: "upstream_error" };
+  }
+
+  const payload = await response.json().catch(() => null);
+  if (!payload?.subscriber) {
+    return { ok: false, reason: "invalid_response" };
+  }
+
+  const entitlement =
+    payload.subscriber.entitlements &&
+    typeof payload.subscriber.entitlements === "object"
+      ? payload.subscriber.entitlements[getRevenueCatEntitlementId()] ?? null
+      : null;
+
+  return {
+    ok: true,
+    active: isRevenueCatEntitlementActive(entitlement),
+    expiresAt: entitlement ? getEntitlementExpiry(entitlement) : null,
+  };
+}
+
 export async function assertActiveRevenueCatEntitlement({
   userId,
 }: {

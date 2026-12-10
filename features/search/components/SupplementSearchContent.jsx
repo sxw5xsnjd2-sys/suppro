@@ -317,12 +317,9 @@ export function SupplementSearchContent({
   initialQuery = "",
 }) {
   const insets = useSafeAreaInsets();
-  const {
-    hasActiveAccess,
-    isResolved,
-    openSubscriptionPaywall,
-    requireSubscriptionAccess,
-  } = useSubscriptionAccess();
+  // Basic product search is free (it supports building a Stack). Results stay
+  // relevance-ordered and carry only the overall score.
+  const { requireSubscriptionAccess } = useSubscriptionAccess();
   const createResolutionSession = useSearchResolutionStore(
     (state) => state.createSession,
   );
@@ -345,11 +342,6 @@ export function SupplementSearchContent({
       }),
     [],
   );
-
-  useEffect(() => {
-    if (hasActiveAccess || !isResolved) return;
-    openSubscriptionPaywall({ replace: true });
-  }, [hasActiveAccess, isResolved, openSubscriptionPaywall]);
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -377,7 +369,7 @@ export function SupplementSearchContent({
   useEffect(() => {
     const requestGuard = requestGuardRef.current;
     requestGuard.cancel();
-    if (!hasActiveAccess || !trimmedQuery) {
+    if (!trimmedQuery) {
       setLoading(false);
       setResult({ sections: [], state: "empty" });
       return undefined;
@@ -408,7 +400,7 @@ export function SupplementSearchContent({
       clearTimeout(timer);
       requestGuard.cancel();
     };
-  }, [hasActiveAccess, trimmedQuery]);
+  }, [trimmedQuery]);
 
   useEffect(
     () => () => {
@@ -602,8 +594,6 @@ export function SupplementSearchContent({
       </View>
     );
   };
-
-  if (!hasActiveAccess) return <BackdropScreen scrollable={false} />;
 
   const header = standalone ? (
     <AppHeader

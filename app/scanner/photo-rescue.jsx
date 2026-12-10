@@ -14,12 +14,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
 import { leaveScannerScreen } from "@/features/scanner/navigation";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
+import { METERED_FEATURES } from "@/features/subscriptions/featureAccess";
 import { useScannerStore } from "@/features/scanner/store";
 import { appTheme, spacing, typography } from "@/theme";
 import {
   getPhotoRescueFailurePresentation,
   getScannerFailureCategory,
   SCANNER_FAILURE_CATEGORIES,
+  isScanQuotaExceededFailure,
 } from "@src/lib/scannerFailure";
 import {
   createLatencyTrace,
@@ -136,9 +138,8 @@ function PhotoRescueFallback({
 
 export function ScannerPhotoRescueScreen() {
   const {
-    hasActiveAccess,
-    isResolved,
     openSubscriptionPaywall,
+    requireMeteredAccess,
     requireSubscriptionAccess,
   } = useSubscriptionAccess();
   const params = useLocalSearchParams();
@@ -198,13 +199,14 @@ export function ScannerPhotoRescueScreen() {
     );
   }, []);
 
+  // Photo scans share the free monthly allowance. Continuing a barcode scan
+  // of the same product is not another scan; anything else needs one left.
+  // The server makes the final call and reports scan_quota_exceeded.
   useEffect(() => {
-    if (hasActiveAccess || !isResolved) {
-      return;
+    if (isScanQuotaExceededFailure(photoRescueError)) {
+      openSubscriptionPaywall();
     }
-
-    openSubscriptionPaywall({ replace: true });
-  }, [hasActiveAccess, isResolved, openSubscriptionPaywall]);
+  }, [openSubscriptionPaywall, photoRescueError]);
 
   const permissionDenied = useMemo(() => {
     return (
@@ -322,7 +324,13 @@ export function ScannerPhotoRescueScreen() {
   };
 
   const handleCapture = async () => {
-    if (!requireSubscriptionAccess("photo_rescue")) {
+    const continuesBarcodeScan = Boolean(
+      useScannerStore.getState().scanOperationId,
+    );
+    if (
+      !requireSubscriptionAccess("photo_rescue") ||
+      (!continuesBarcodeScan && !requireMeteredAccess(METERED_FEATURES.SCAN))
+    ) {
       return;
     }
 
@@ -537,10 +545,6 @@ export function ScannerPhotoRescueScreen() {
         onPrimaryPress={() => Linking.openSettings()}
       />
     );
-  }
-
-  if (!hasActiveAccess) {
-    return <View style={styles.screen} />;
   }
 
   return (

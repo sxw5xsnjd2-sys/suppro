@@ -10,10 +10,8 @@ import {
   parseArgs,
   resolveDsldBestMatch,
 } from "./lib/dsldUtils.mjs";
-import {
-  fetchOpenFoodFactsProduct,
-  normalizeBarcode as normalizeOpenFoodFactsBarcode,
-} from "../src/data/getOpenFoodFactsProduct.js";
+import { normalizeBarcode as normalizeOpenFoodFactsBarcode } from "../src/data/getOpenFoodFactsProduct.js";
+import { lookupOpenFoodFacts } from "../supabase/functions/_shared/barcode-providers.js";
 import {
   buildScanDebugMetadata,
   getOpenFoodFactsQuality,
@@ -233,7 +231,11 @@ async function runLookup({ barcode }) {
   let openFoodFactsProduct = null;
 
   try {
-    openFoodFactsProduct = await fetchOpenFoodFactsProduct(normalizedBarcode, barcodeType);
+    const lookup = await lookupOpenFoodFacts({ barcode: normalizedBarcode, fetchImpl: fetch });
+    if (lookup.status !== "found") {
+      throw { code: lookup.status === "not_found" ? "product_not_found" : lookup.code };
+    }
+    openFoodFactsProduct = lookup.product;
     openFoodFactsFound = true;
     openFoodFactsQuality = getOpenFoodFactsQuality(openFoodFactsProduct);
   } catch (error) {

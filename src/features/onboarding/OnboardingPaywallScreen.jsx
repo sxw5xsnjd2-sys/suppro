@@ -10,7 +10,10 @@ import RevenueCatUI from "react-native-purchases-ui";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import { AppButton } from "@/components/common/ui";
 import { useRevenueCat } from "@/features/subscriptions/RevenueCatProvider";
-import { resolveOnboardingPaywallViewState } from "@/features/subscriptions/accessPolicy";
+import {
+  resolveBackNavigationAction,
+  resolveOnboardingPaywallViewState,
+} from "@/features/subscriptions/accessPolicy";
 import { appTheme, typography } from "@/theme";
 import { markOnboardingPremiumComplete } from "@src/lib/onboarding";
 
@@ -57,6 +60,8 @@ function hasActivePremiumEntitlement(customerInfo, entitlementId) {
   return Boolean(customerInfo?.entitlements?.active?.[entitlementId]);
 }
 
+// Book-offer props are left over from the former onboarding paywall; that
+// step no longer exists, so a cancelled purchase simply stays here.
 export default function OnboardingPaywallScreen({
   hasShownBookAfterPaymentCancel = false,
   hasShownBookAfterPaymentCancelRef = { current: false },
@@ -408,6 +413,25 @@ export default function OnboardingPaywallScreen({
               style={styles.retryButton}
               textStyle={styles.retryButtonText}
             />
+            {returnsToApp ? (
+              // SUPPRO's free features don't need a purchase, so declining
+              // always returns to the app.
+              <AppButton
+                label="Not now"
+                variant="ghost"
+                size="md"
+                onPress={() => {
+                  const action = resolveBackNavigationAction({
+                    canGoBack: router.canGoBack(),
+                    fallbackHref: "/",
+                  });
+                  if (action.type === "back") router.back();
+                  else router.replace(action.href);
+                }}
+                style={styles.retryButton}
+                textStyle={styles.retryButtonText}
+              />
+            ) : null}
           </View>
         ) : (
           <View style={styles.loadingState}>

@@ -137,6 +137,15 @@ export function getScannerFailureCategory(error) {
     return SCANNER_FAILURE_CATEGORIES.barcodeNotFound;
   }
 
+  // Monthly free-scan answers from the server (see scanBarcodeApi.js).
+  if (code === "scan_quota_exceeded") {
+    return SCANNER_FAILURE_CATEGORIES.backendValidationFailure;
+  }
+
+  if (code === "operation_closed") {
+    return SCANNER_FAILURE_CATEGORIES.expiredScanSession;
+  }
+
   if (code === "partial_product_detail") {
     return SCANNER_FAILURE_CATEGORIES.partialProductDetail;
   }
@@ -182,9 +191,29 @@ export function buildPartialProductDetailFailure() {
   });
 }
 
+// The free monthly scans are used up: the scanner offers the paywall. This is
+// never inferred from an outage, only from the server's quota code.
+export const SCAN_QUOTA_EXCEEDED_CODE = "scan_quota_exceeded";
+
+export function isScanQuotaExceededFailure(error) {
+  return trimString(error?.code).toLowerCase() === SCAN_QUOTA_EXCEEDED_CODE;
+}
+
 export function normalizeBarcodeScanFailure(error) {
   const category = getScannerFailureCategory(error);
   const code = trimString(error?.code).toLowerCase() || null;
+
+  if (code === SCAN_QUOTA_EXCEEDED_CODE) {
+    return {
+      status: "quota_exceeded",
+      error: createScannerFailure({
+        category: SCANNER_FAILURE_CATEGORIES.backendValidationFailure,
+        code,
+        message: "You've used your free scans for this month.",
+        status: error?.status ?? null,
+      }),
+    };
+  }
 
   if (category === SCANNER_FAILURE_CATEGORIES.barcodeNotFound) {
     return {
@@ -273,6 +302,16 @@ export function getPhotoRescueFailurePresentation(error) {
   const category = getScannerFailureCategory(error);
   const message =
     trimString(error?.message) || fallbackMessageForCategory(category);
+
+  if (isScanQuotaExceededFailure(error)) {
+    return {
+      title: "No free scans left",
+      message:
+        "You've used your free scans for this month. SUPPRO Premium includes unlimited scans.",
+      primaryLabel: "Back",
+      secondaryLabel: "Cancel",
+    };
+  }
 
   if (category === SCANNER_FAILURE_CATEGORIES.expiredScanSession) {
     return {

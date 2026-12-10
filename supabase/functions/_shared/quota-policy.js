@@ -65,6 +65,85 @@ export const EDGE_FUNCTION_QUOTAS = {
     dailyLimitMessage:
       "Daily product search limit reached. Please try again tomorrow.",
   },
+  "stacks-discovery": {
+    quotaKey: "stacks_discovery",
+    functionName: "stacks-discovery",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 60,
+    dailyLimit: 1500,
+    shortWindowMessage:
+      "Too many searches. Please wait a minute and try again.",
+    dailyLimitMessage:
+      "Daily Discover People limit reached. Please try again tomorrow.",
+  },
+  "stacks-moderation": {
+    quotaKey: "stacks_moderation",
+    functionName: "stacks-discovery",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 20,
+    dailyLimit: 200,
+    shortWindowMessage:
+      "Too many requests. Please wait a minute and try again.",
+    dailyLimitMessage:
+      "Daily report and block limit reached. Please try again tomorrow.",
+  },
+  "profile-avatar": {
+    quotaKey: "profile_avatar",
+    functionName: "profile-avatar",
+    shortWindowSeconds: 600,
+    shortWindowLimit: 10,
+    dailyLimit: 30,
+    shortWindowMessage:
+      "Too many profile picture changes. Please wait a few minutes and try again.",
+    dailyLimitMessage:
+      "Daily profile picture limit reached. Please try again tomorrow.",
+  },
+  "profile-avatar-read": {
+    quotaKey: "profile_avatar_read",
+    functionName: "profile-avatar",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 30,
+    dailyLimit: 1000,
+    shortWindowMessage:
+      "Too many requests. Please wait a minute and try again.",
+    dailyLimitMessage:
+      "Daily profile picture limit reached. Please try again tomorrow.",
+  },
+  "account-access": {
+    quotaKey: "account_access",
+    functionName: "account-access",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 30,
+    dailyLimit: 1000,
+    shortWindowMessage:
+      "Too many requests. Please wait a minute and try again.",
+    dailyLimitMessage:
+      "Daily account check limit reached. Please try again tomorrow.",
+  },
+  // Counts every barcode request (start, provider lookup, finish). The
+  // monthly free-scan allowance is separate and enforced in the database.
+  "scan-barcode": {
+    quotaKey: "scan_barcode",
+    functionName: "scan-barcode",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 40,
+    dailyLimit: 600,
+    shortWindowMessage:
+      "Too many scans. Please wait a minute and try again.",
+    dailyLimitMessage:
+      "Daily scan limit reached. Please try again tomorrow.",
+  },
+  "premium-content": {
+    quotaKey: "premium_content",
+    functionName: "premium-content",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 60,
+    dailyLimit: 2000,
+    shortWindowMessage:
+      "Too many requests. Please wait a minute and try again.",
+    dailyLimitMessage:
+      "Daily research limit reached. Please try again tomorrow.",
+  },
   "resolve-supplement-product": {
     quotaKey: "resolve_supplement_product",
     functionName: "resolve-supplement-product",

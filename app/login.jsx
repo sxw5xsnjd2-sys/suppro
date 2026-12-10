@@ -26,8 +26,7 @@ import { supabase } from "@src/lib/supabase";
 import {
   clearOnboardingDraft,
   getQuestionnaireAnswers,
-  hasCompletedOnboardingPremium,
-  hasCompletedOnboardingReferralSource,
+  hasCompletedOnboardingIntro,
   hasCompletedQuestionnaire,
 } from "@src/lib/onboarding";
 import {
@@ -120,7 +119,6 @@ export default function LoginScreen() {
   const { syncIdentityForCurrentSession } = useRevenueCat();
   const { height } = useWindowDimensions();
   const [mode, setMode] = useState(() => modeFromParam(params.mode));
-  const [questionnaireComplete, setQuestionnaireComplete] = useState(null);
   const [questionnaireAnswers, setQuestionnaireAnswers] = useState(null);
   const [emailFormVisible, setEmailFormVisible] = useState(false);
   const [name, setName] = useState("");
@@ -164,12 +162,8 @@ export default function LoginScreen() {
     let mounted = true;
 
     const resolveQuestionnaireState = async () => {
-      const [completed, answers] = await Promise.all([
-        hasCompletedQuestionnaire(),
-        getQuestionnaireAnswers(),
-      ]);
+      const answers = await getQuestionnaireAnswers();
       if (mounted) {
-        setQuestionnaireComplete(completed);
         setQuestionnaireAnswers(answers);
         if (typeof answers?.name === "string" && answers.name.trim()) {
           setName(answers.name.trim());
@@ -222,35 +216,18 @@ export default function LoginScreen() {
     router.replace("/onboarding?mode=first_run");
   };
 
+  // Creating an account only needs the short introduction (or the former
+  // questionnaire). There's no purchase step: free features work straight away.
   const ensureCanCreateAccount = async () => {
-    const [questionnaireDone, referralSourceDone, premiumDone] = await Promise.all([
+    const [introDone, questionnaireDone] = await Promise.all([
+      hasCompletedOnboardingIntro(),
       hasCompletedQuestionnaire(),
-      hasCompletedOnboardingReferralSource(),
-      hasCompletedOnboardingPremium(),
     ]);
+    const canCreate = introDone || questionnaireDone;
 
-    setQuestionnaireComplete(questionnaireDone);
-
-    if (!questionnaireDone) {
-      setQuestionnaireComplete(false);
+    if (!canCreate) {
       redirectToOnboarding();
       return false;
-    }
-
-    if (!referralSourceDone) {
-      setQuestionnaireComplete(true);
-      router.replace("/onboarding?mode=first_run&step=referral-source");
-      return false;
-    }
-
-    if (!premiumDone) {
-      setQuestionnaireComplete(true);
-      router.replace("/onboarding?mode=first_run&step=paywall&origin=create");
-      return false;
-    }
-
-    if (questionnaireComplete !== true) {
-      setQuestionnaireComplete(true);
     }
 
     return true;

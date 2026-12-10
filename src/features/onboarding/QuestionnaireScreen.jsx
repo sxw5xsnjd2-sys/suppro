@@ -34,20 +34,17 @@ import {
   PRESET_METRICS,
   PRESET_METRICS_BY_KEY,
 } from "@/features/health/metricDefinitions";
-import { IS_APPLE_HEALTH_SUPPORTED_PLATFORM } from "@/features/health/platform";
 import { appTheme, typography } from "@/theme";
 import SupproLogo from "@/assets/icons/Supprologo.png";
 import {
-  hasCompletedOnboardingAppleHealth,
   clearOnboardingDraft,
-  hasCompletedOnboardingRating,
   getQuestionnaireAnswers,
   loadOnboardingDraft,
+  markOnboardingIntroComplete,
   notifyOnboardingGateChange,
   QUESTIONNAIRE_STORAGE_KEY,
   saveOnboardingDraft,
   SIGNUP_COMPLETED_STORAGE_KEY,
-  shouldRouteThroughOnboardingRatingStep,
 } from "@src/lib/onboarding";
 import {
   CheckRow,
@@ -78,6 +75,17 @@ const STEP_KEYS = [
   "evidence",
   "priorities",
   "caution",
+  "consent",
+];
+
+// First run is the short onboarding: the slides explaining SUPPRO and the
+// educational notice, then the evidence slides (HELPER_STEP_KEYS) and account
+// creation. No questions are asked. The full list above is kept for "Retake
+// questionnaire" in Settings.
+const SHORT_INTRO_STEP_KEYS = [
+  "landing",
+  "insightStacks",
+  "insightSafety",
   "consent",
 ];
 
@@ -563,7 +571,8 @@ function shouldAskPregnancyQuestion(sexAtBirth) {
   return sexAtBirth === "female" || sexAtBirth === "prefer_not_to_say";
 }
 
-function getVisibleStepKeys(answers) {
+function getVisibleStepKeys(answers, mode = "retake") {
+  if (mode === "first_run") return SHORT_INTRO_STEP_KEYS;
   return STEP_KEYS.filter((key) => {
     if (key === "meds" || key === "conditions") {
       return false;
@@ -1098,7 +1107,10 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
     answers: createInitialAnswers(),
   });
 
-  const visibleStepKeys = useMemo(() => getVisibleStepKeys(answers), [answers]);
+  const visibleStepKeys = useMemo(
+    () => getVisibleStepKeys(answers, draftMode),
+    [answers, draftMode],
+  );
   const progress = useMemo(
     () => getProgress(stepKey, visibleStepKeys),
     [stepKey, visibleStepKeys],
@@ -1129,7 +1141,7 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
       const nextAnswers = savedDraft?.answers
         ? mergeStoredAnswers(baseAnswers, savedDraft.answers)
         : baseAnswers;
-      const nextVisibleSteps = getVisibleStepKeys(nextAnswers);
+      const nextVisibleSteps = getVisibleStepKeys(nextAnswers, nextMode);
       const savedStepKey = __DEV__
         ? "landing"
         : resolveSavedStepKey(savedDraft);
@@ -1234,7 +1246,7 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
 
   const moveToNextStep = useCallback(
     (sourceStepKey = stepKey, nextAnswers = answers) => {
-      const nextVisibleStepKeys = getVisibleStepKeys(nextAnswers);
+      const nextVisibleStepKeys = getVisibleStepKeys(nextAnswers, draftMode);
       const currentIndex = nextVisibleStepKeys.indexOf(sourceStepKey);
       const nextStepKey =
         currentIndex >= 0
@@ -1244,7 +1256,7 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
         dispatch({ type: "setStep", stepKey: nextStepKey });
       }
     },
-    [answers, stepKey],
+    [answers, draftMode, stepKey],
   );
 
   const autoAdvanceSingleSelectStep = useCallback(
@@ -1263,6 +1275,13 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
 
   const completeQuestionnaire = useCallback(async () => {
     if (submitting) return;
+    // Short first run: nothing to save yet. The evidence slides follow; the
+    // introduction is marked complete after the last one.
+    if (draftMode === "first_run") {
+      triggerImpact(Haptics.ImpactFeedbackStyle.Medium);
+      dispatch({ type: "setStep", stepKey: HELPER_STEP_KEYS[0] });
+      return;
+    }
     try {
       setSubmitting(true);
       triggerImpact(Haptics.ImpactFeedbackStyle.Medium);
@@ -1296,21 +1315,10 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
 
   const routeAfterHelpers = useCallback(async () => {
     try {
-      const signupCompleted = signupCompletedRef.current;
-      if (!signupCompleted) {
-        const ratingCompleted = await hasCompletedOnboardingRating();
-        const appleHealthCompleted = await hasCompletedOnboardingAppleHealth();
-        const nextStep = shouldRouteThroughOnboardingRatingStep({
-          mode: draftMode,
-          origin: null,
-          signupCompleted,
-          hasCompletedOnboardingRating: ratingCompleted,
-        })
-          ? "rating"
-          : !IS_APPLE_HEALTH_SUPPORTED_PLATFORM || appleHealthCompleted
-            ? "paywall"
-            : "apple-health";
-        router.replace(`/onboarding?mode=${draftMode}&step=${nextStep}`);
+      if (draftMode === "first_run") {
+        await markOnboardingIntroComplete();
+        await clearOnboardingDraft();
+        router.replace("/login?mode=create");
         return;
       }
       if (standalone) {
@@ -1322,10 +1330,7 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
       ]);
     } catch (error) {
       console.error("Failed to route after onboarding helpers", error);
-      const fallbackStep = IS_APPLE_HEALTH_SUPPORTED_PLATFORM
-        ? "apple-health"
-        : "referral-source";
-      router.replace(`/onboarding?mode=${draftMode}&step=${fallbackStep}`);
+      router.replace("/login?mode=create");
     }
   }, [draftMode, standalone]);
 
@@ -1344,11 +1349,7 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
 
       // For retake (non-standalone) go straight through without helpers.
       if (draftMode === "retake") {
-        if (!signupCompleted) {
-          router.replace(`/onboarding?mode=${draftMode}&step=paywall`);
-          return;
-        }
-        router.replace("/");
+        router.replace(signupCompleted ? "/" : "/login?mode=create");
         return;
       }
 
@@ -1909,7 +1910,11 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
           scrollable
           footer={
             <OnboardingCTA
-              label={HELPER_CTA_LABELS[helperIdx]}
+              label={
+                isLastHelper && draftMode === "first_run"
+                  ? "Get started"
+                  : HELPER_CTA_LABELS[helperIdx]
+              }
               onPress={handleHelperCta}
             />
           }

@@ -11,30 +11,24 @@ import AppleHealthLogoAsset from "@/assets/icons/apple-health-logo-1.png";
 import {
   markOnboardingAppleHealthComplete,
   markOnboardingAppleHealthConnectRequested,
+  markOnboardingAppleHealthOffered,
 } from "@src/lib/onboarding";
-import {
-  clearNavigationHandoff,
-  NAVIGATION_HANDOFFS,
-  startNavigationHandoff,
-} from "@src/lib/navigationHandoff";
+import { supabase } from "@src/lib/supabase";
 import { requestOnboardingAppleHealthPermissions } from "@/features/health/onboardingAppleHealth";
 import { typography } from "@/theme";
-
-const NEXT_STEP_HREF = "/onboarding?mode=first_run&step=referral-source";
 
 export default function OnboardingAppleHealthScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Offered once per account: connecting, denying and "Not now" all finish
+  // onboarding and open the free home screen. A finished permission dialog
+  // doesn't mean every read permission was granted (HealthKit doesn't say),
+  // so nothing here assumes it was.
   async function goToNextStep() {
-    startNavigationHandoff(NAVIGATION_HANDOFFS.APPLE_HEALTH_NEXT);
-
-    try {
-      await markOnboardingAppleHealthComplete();
-      router.replace(NEXT_STEP_HREF);
-    } catch (error) {
-      clearNavigationHandoff(NAVIGATION_HANDOFFS.APPLE_HEALTH_NEXT.reason);
-      throw error;
-    }
+    const { data } = await supabase.auth.getSession();
+    await markOnboardingAppleHealthComplete();
+    await markOnboardingAppleHealthOffered(data?.session?.user?.id ?? null);
+    router.replace("/");
   }
 
   async function handleConnectAppleHealth() {

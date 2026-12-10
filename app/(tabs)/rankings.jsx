@@ -19,7 +19,8 @@ import {
 } from "@/features/supplements/productRankingContract";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
 import { appTheme, spacing, typography } from "@/theme";
-import { supabase } from "@src/lib/supabase";
+import { PremiumLockedCard } from "@/features/me/components/PremiumLockedCard";
+import { fetchPremiumContent } from "@src/data/premiumContentApi";
 
 const BENEFIT_BADGE_COLORS = {
   "Anti-aging": "#F2E4D8",
@@ -194,7 +195,12 @@ function BenefitListItem({
 }
 
 export default function RankingsScreen() {
-  const { hasActiveAccess, requireSubscriptionAccess } = useSubscriptionAccess();
+  const {
+    hasActiveAccess,
+    isResolved,
+    openSubscriptionPaywall,
+    requireSubscriptionAccess,
+  } = useSubscriptionAccess();
   const [benefits, setBenefits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
@@ -219,10 +225,7 @@ export default function RankingsScreen() {
       setLoading(true);
       setErrorMessage("");
 
-      const { data, error } = await supabase
-        .from("supplements")
-        .select("supplement_benefits(label, icon)")
-        .in("status", ["approved", "pending"]);
+      const { data, error } = await fetchPremiumContent("ranking_benefits");
 
       if (!active) return;
 
@@ -325,6 +328,17 @@ export default function RankingsScreen() {
         <EmptyStateCard
           title="Rankings unavailable"
           description={errorMessage}
+        />
+      ) : null}
+
+      {/* Rankings are Premium: free members see a locked entry and no
+          ranking data is requested for them. */}
+      {isResolved && !hasActiveAccess ? (
+        <PremiumLockedCard
+          title="Rankings are Premium"
+          body="See which supplements and products have the strongest evidence for each benefit with SUPPRO Premium."
+          actionLabel="Unlock rankings"
+          onOpenPremium={() => openSubscriptionPaywall()}
         />
       ) : null}
 

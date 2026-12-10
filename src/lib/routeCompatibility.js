@@ -21,8 +21,22 @@ export function resolveMeSegment(value) {
     : ME_SEGMENTS.STATS;
 }
 
+export const ME_ROUTES = Object.freeze({
+  HOME: "/profile",
+  STACK: "/me/stack",
+  ADHERENCE: "/me/adherence",
+  HEALTH: "/me/health",
+  PRIVACY: "/me/privacy",
+  BLOCKED: "/me/blocked",
+  COMMUNITY: "/me/community",
+  PEOPLE: "/people",
+});
+
+// Legacy Stats/Health links (and `/profile?segment=`) open the Me sub-pages.
 export function getMeCompatibilityHref(segment) {
-  return `/profile?segment=${resolveMeSegment(segment)}`;
+  return resolveMeSegment(segment) === ME_SEGMENTS.HEALTH
+    ? ME_ROUTES.HEALTH
+    : ME_ROUTES.ADHERENCE;
 }
 
 export function resolveSupplementSearchRoute({ mode, initialQuery } = {}) {

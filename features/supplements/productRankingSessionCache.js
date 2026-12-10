@@ -43,6 +43,12 @@ export function updateCachedProductRankingItems(benefitLabel, updateItems) {
   return setCachedProductRanking(benefitLabel, { ...current, items });
 }
 
+// Rankings are Premium content: cleared when the signed-in account changes so
+// nothing ranked is shown to another account or after sign-out.
+export function clearProductRankingSessionCache() {
+  productRankingCacheByBenefit.clear();
+}
+
 export function resetProductRankingSessionCacheForTests() {
   productRankingCacheByBenefit.clear();
 }

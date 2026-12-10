@@ -19,7 +19,26 @@ export const ONBOARDING_RATING_REVIEW_ATTEMPTED_STORAGE_KEY =
   "suppro.onboarding.ratingReviewAttempted.v1";
 export const ONBOARDING_REFERRAL_SOURCE_STORAGE_KEY =
   "suppro.onboarding.referralSource.v1";
+// Short onboarding (v2): the introductory slides and the educational notice.
+export const ONBOARDING_INTRO_COMPLETED_STORAGE_KEY =
+  "suppro.onboarding.introCompleted.v2";
+// The optional Apple Health offer is shown once per account on this device.
+export const ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX =
+  "suppro.onboarding.appleHealthOffered.v2";
 const ACCOUNT_SETUP_COMPLETIONS_TABLE = "account_setup_completions";
+// The supported age policy: SUPPRO is for adults (the former questionnaire
+// offered 18-24 upwards).
+export const MIN_PROFILE_AGE = 18;
+export const MAX_PROFILE_AGE = 120;
+
+export const ONBOARDING_GATE_STATES = Object.freeze({
+  NEEDS_INTRO: "needs_intro",
+  NEEDS_SIGNUP: "needs_signup",
+  NEEDS_LOGIN: "needs_login",
+  NEEDS_PROFILE: "needs_profile",
+  NEEDS_APPLE_HEALTH: "needs_apple_health",
+  COMPLETE: "complete",
+});
 
 const onboardingGateListeners = new Set();
 
@@ -227,64 +246,113 @@ export async function clearOnboardingPremiumComplete() {
   notifyOnboardingGateChange();
 }
 
-export function resolveLoggedOutOnboardingGateState({
-  hasCompletedQuestionnaire,
-  signupCompleted,
-  hasCompletedOnboardingRating,
-  hasCompletedOnboardingAppleHealth,
-  hasCompletedOnboardingReferralSource,
-  hasCompletedOnboardingPremium,
-  requiresAppleHealthStep = true,
-}) {
-  if (signupCompleted) {
-    return "needs_login";
-  }
-
-  if (!hasCompletedQuestionnaire) {
-    return "needs_questions";
-  }
-
-  if (!hasCompletedOnboardingRating) {
-    return "needs_rating";
-  }
-
-  if (requiresAppleHealthStep && !hasCompletedOnboardingAppleHealth) {
-    return "needs_apple_health";
-  }
-
-  if (!hasCompletedOnboardingReferralSource) {
-    return "needs_referral_source";
-  }
-
-  if (!hasCompletedOnboardingPremium) {
-    return "needs_paywall";
-  }
-
-  return "needs_signup";
-}
-
-export function shouldRouteThroughOnboardingRatingStep({
-  mode,
-  origin,
-  signupCompleted,
-  hasCompletedOnboardingRating,
-}) {
-  if (mode !== "first_run") {
-    return false;
-  }
-
-  if (signupCompleted || hasCompletedOnboardingRating) {
-    return false;
-  }
-
-  return !(
-    typeof origin === "string" &&
-    origin.trim()
+export async function hasCompletedOnboardingIntro() {
+  return Boolean(
+    parseStoredJson(await AsyncStorage.getItem(ONBOARDING_INTRO_COMPLETED_STORAGE_KEY))
+      ?.completedAt
   );
 }
 
-export function resolvePostAppleHealthOnboardingHref({ mode = "first_run" } = {}) {
-  return `/onboarding?mode=${normalizeOnboardingMode(mode)}&step=referral-source`;
+// The member saw the introduction and agreed to the educational notice. No
+// questionnaire answers are collected: anything the old questionnaire asked
+// (medications, conditions, pregnancy, metrics) stays unknown.
+export async function markOnboardingIntroComplete() {
+  await AsyncStorage.setItem(
+    ONBOARDING_INTRO_COMPLETED_STORAGE_KEY,
+    JSON.stringify({
+      completedAt: new Date().toISOString(),
+      educationalNoticeAccepted: true,
+      version: 2,
+    })
+  );
+  notifyOnboardingGateChange();
+}
+
+function appleHealthOfferedKey(userId) {
+  return `${ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX}:account:${userId}`;
+}
+
+// Members who went through the old onboarding on this device already had the
+// Apple Health step, so they aren't asked again.
+export async function hasOfferedOnboardingAppleHealth(userId) {
+  if (!userId) return true;
+  const [offered, legacyCompleted] = await Promise.all([
+    AsyncStorage.getItem(appleHealthOfferedKey(userId)),
+    AsyncStorage.getItem(ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY),
+  ]);
+  return offered === "true" || legacyCompleted === "true";
+}
+
+export async function markOnboardingAppleHealthOffered(userId) {
+  if (userId) {
+    await AsyncStorage.setItem(appleHealthOfferedKey(userId), "true");
+  }
+  notifyOnboardingGateChange();
+}
+
+export function normalizeProfileAge(value) {
+  const text = String(value ?? "").trim();
+  if (!/^\d{1,3}$/.test(text)) return null;
+  const age = Number(text);
+  return age >= MIN_PROFILE_AGE && age <= MAX_PROFILE_AGE ? age : null;
+}
+
+// Which required profile fields a signed-in account is missing.
+export function getMissingProfileFields({ profile, publicProfile }) {
+  const missing = [];
+  if (!(typeof profile?.name === "string" && profile.name.trim())) missing.push("name");
+  if (!Number.isInteger(profile?.age) || profile.age < MIN_PROFILE_AGE) missing.push("age");
+  if (!(typeof publicProfile?.username === "string" && publicProfile.username.trim())) {
+    missing.push("username");
+  }
+  return missing;
+}
+
+// Signed out: the short introduction, then create an account (or log in on a
+// device that has had one). Former questionnaire completion counts as having
+// seen the introduction.
+export function resolveLoggedOutOnboardingGateState({
+  signupCompleted = false,
+  hasCompletedIntro = false,
+  hasCompletedQuestionnaire = false,
+}) {
+  if (signupCompleted) return ONBOARDING_GATE_STATES.NEEDS_LOGIN;
+  if (hasCompletedIntro || hasCompletedQuestionnaire) {
+    return ONBOARDING_GATE_STATES.NEEDS_SIGNUP;
+  }
+  return ONBOARDING_GATE_STATES.NEEDS_INTRO;
+}
+
+// Signed in with a finished account: ask only for missing profile fields, then
+// offer Apple Health once on supported devices. Nothing here involves a
+// purchase.
+export function resolveSignedInOnboardingGateState({
+  missingProfileFields = [],
+  requiresAppleHealthStep = false,
+  hasOfferedAppleHealth = true,
+}) {
+  if (missingProfileFields.length > 0) return ONBOARDING_GATE_STATES.NEEDS_PROFILE;
+  if (requiresAppleHealthStep && !hasOfferedAppleHealth) {
+    return ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH;
+  }
+  return ONBOARDING_GATE_STATES.COMPLETE;
+}
+
+export async function loadOwnProfileRequirements(userId) {
+  const [profileResult, publicProfileResult] = await Promise.all([
+    supabase.from("profiles").select("name, age").eq("id", userId).maybeSingle(),
+    supabase
+      .from("public_profiles")
+      .select("username")
+      .eq("user_id", userId)
+      .maybeSingle(),
+  ]);
+  if (profileResult.error) throw profileResult.error;
+  if (publicProfileResult.error) throw publicProfileResult.error;
+  return {
+    profile: profileResult.data ?? null,
+    publicProfile: publicProfileResult.data ?? null,
+  };
 }
 
 async function hasCompletedAccountSetup(userId) {
@@ -315,9 +383,8 @@ export async function getOnboardingGateState({
   const loggedIn = hasNonAnonymousSession(session);
 
   if (loggedIn) {
-    const hasCompletedAccountMarker = await hasCompletedAccountSetup(
-      session?.user?.id
-    );
+    const userId = session?.user?.id;
+    const hasCompletedAccountMarker = await hasCompletedAccountSetup(userId);
 
     if (
       canEnterAuthenticatedApp({
@@ -326,27 +393,37 @@ export async function getOnboardingGateState({
       })
     ) {
       await AsyncStorage.setItem(SIGNUP_COMPLETED_STORAGE_KEY, "true");
-      return "complete";
+
+      // If the profile can't be checked (e.g. offline), the member isn't
+      // locked out: the app opens and the next launch asks again.
+      let missingProfileFields = [];
+      try {
+        missingProfileFields = getMissingProfileFields(
+          await loadOwnProfileRequirements(userId)
+        );
+      } catch (error) {
+        console.warn("Could not check profile completeness", error?.code ?? error);
+      }
+
+      return resolveSignedInOnboardingGateState({
+        missingProfileFields,
+        requiresAppleHealthStep,
+        hasOfferedAppleHealth: await hasOfferedOnboardingAppleHealth(userId),
+      });
     }
   }
 
-  const signupCompleted = await AsyncStorage.getItem(
-    SIGNUP_COMPLETED_STORAGE_KEY
-  );
-  const answers = await getQuestionnaireAnswers();
+  const [signupCompleted, answers, introCompleted] = await Promise.all([
+    AsyncStorage.getItem(SIGNUP_COMPLETED_STORAGE_KEY),
+    getQuestionnaireAnswers(),
+    hasCompletedOnboardingIntro(),
+  ]);
 
-  const resolvedState = resolveLoggedOutOnboardingGateState({
-    hasCompletedQuestionnaire: Boolean(answers?.completedAt),
+  return resolveLoggedOutOnboardingGateState({
     signupCompleted: signupCompleted === "true",
-    hasCompletedOnboardingRating: await hasCompletedOnboardingRating(),
-    hasCompletedOnboardingAppleHealth: await hasCompletedOnboardingAppleHealth(),
-    hasCompletedOnboardingReferralSource:
-      await hasCompletedOnboardingReferralSource(),
-    hasCompletedOnboardingPremium: await hasCompletedOnboardingPremium(),
-    requiresAppleHealthStep,
+    hasCompletedIntro: introCompleted,
+    hasCompletedQuestionnaire: Boolean(answers?.completedAt),
   });
-
-  return resolvedState;
 }
 
 export async function hasCompletedOnboarding(options = {}) {

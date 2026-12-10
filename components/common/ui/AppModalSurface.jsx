@@ -56,8 +56,12 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: appTheme.modal.scrim,
   },
+  // The height limit lives here, where the parent (the full-screen backdrop)
+  // has a definite height; a percentage on the card itself resolved against an
+  // auto-sized parent and could leave the card shorter than its content.
   keyboard: {
     width: "100%",
+    maxHeight: appTheme.modal.cardMaxHeight,
   },
   keyboardFullscreen: {
     flex: 1,
@@ -73,7 +77,6 @@ const styles = StyleSheet.create({
     alignSelf: "stretch",
   },
   card: {
-    maxHeight: appTheme.modal.cardMaxHeight,
     paddingHorizontal: appTheme.card.paddingSpacious,
     paddingVertical: appTheme.card.paddingSpacious,
   },

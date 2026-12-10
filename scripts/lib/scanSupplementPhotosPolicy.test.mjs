@@ -117,7 +117,36 @@ test("scan/photo rescue validator normalizes accepted payloads", () => {
       sourceStatusVerbose: "",
     },
     requestedProductId: "prod_123",
+    scanOperationId: "",
   })
+})
+
+test("scan/photo rescue validator keeps only a well-formed monthly-allowance operation id", () => {
+  const { validateScanSupplementPhotosRequest } =
+    loadScanSupplementPhotosPolicyModule()
+  const basePayload = {
+    scanSessionId: 3,
+    barcode: "5012345678900",
+    barcodeType: "ean13",
+    ingredientsImage: "data:image/png;base64,abcd",
+    productImage: "data:image/jpeg;base64,efgh",
+  }
+
+  const withId = validateScanSupplementPhotosRequest(
+    JSON.stringify({
+      ...basePayload,
+      scanOperationId: " 6F1C2D3E-4B5A-4C6D-8E7F-901234567ABC ",
+    })
+  )
+  assert.equal(withId.value.scanOperationId, "6f1c2d3e-4b5a-4c6d-8e7f-901234567abc")
+
+  for (const scanOperationId of ["scan-1", 42, "6f1c2d3e-4b5a-4c6d-8e7f", null]) {
+    const result = validateScanSupplementPhotosRequest(
+      JSON.stringify({ ...basePayload, scanOperationId })
+    )
+    assert.equal(result.ok, true)
+    assert.equal(result.value.scanOperationId, "")
+  }
 })
 
 test("scan/photo rescue validator preserves alphanumeric non-retail barcodes", () => {

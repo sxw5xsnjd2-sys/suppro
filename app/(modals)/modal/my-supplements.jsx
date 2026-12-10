@@ -82,12 +82,8 @@ function SupplementRow({
 }
 
 export default function MySupplementsScreen() {
-  const {
-    hasActiveAccess,
-    isResolved,
-    openSubscriptionPaywall,
-    requireSubscriptionAccess,
-  } = useSubscriptionAccess();
+  // The member's own supplements (their Stack) are free to manage.
+  const { requireSubscriptionAccess } = useSubscriptionAccess();
   const supplements = useSupplementsStore((s) => s.supplements);
   const sorted = [...(supplements ?? [])].sort((a, b) =>
     (a.name ?? "").localeCompare(b.name ?? "")
@@ -100,14 +96,6 @@ export default function MySupplementsScreen() {
       }),
     []
   );
-
-  React.useEffect(() => {
-    if (hasActiveAccess || !isResolved) {
-      return;
-    }
-
-    openSubscriptionPaywall({ replace: true });
-  }, [hasActiveAccess, isResolved, openSubscriptionPaywall]);
 
   return (
     <BackdropScreen

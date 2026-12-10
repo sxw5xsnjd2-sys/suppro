@@ -208,7 +208,7 @@ export default function MetricDetailScreen() {
   const [addOpen, setAddOpen] = useState(false);
   const safeBackAction = resolveBackNavigationAction({
     canGoBack: typeof router.canGoBack === "function" && router.canGoBack(),
-    fallbackHref: "/profile?segment=health",
+    fallbackHref: "/me/health",
   });
 
   useEffect(() => {

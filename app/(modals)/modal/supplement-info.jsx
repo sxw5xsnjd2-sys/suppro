@@ -81,6 +81,8 @@ import { BenefitIconBadge } from "@/features/supplements/components/BenefitIconB
 import { logDoseContractDiagnostic } from "@/features/supplements/doseNormalization";
 import { useSupplementsStore } from "@/features/supplements/store";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
+import { PremiumLockedCard } from "@/features/me/components/PremiumLockedCard";
+import { fetchPremiumContent } from "@src/data/premiumContentApi";
 import { resolveBackNavigationAction } from "@/features/subscriptions/accessPolicy";
 import { useToastStore } from "@/features/toast/toastStore";
 import { getTrackedScanMatchedIngredients } from "@/features/supplements/trackedScanContext";
@@ -96,7 +98,6 @@ import {
   createLatencyStartMarker,
   createLatencyTraceId,
 } from "@src/lib/latencyTelemetry";
-import { supabase } from "@src/lib/supabase";
 
 const DOSE_BAND_PILL_COLORS = {
   optimal: {
@@ -1313,19 +1314,15 @@ export default function SupplementInfoModal() {
     requestedScanRequestId,
   ]);
 
-  useEffect(() => {
-    if (hasActiveAccess || !isResolved) {
-      return;
-    }
-
-    openSubscriptionPaywall({ replace: true });
-  }, [hasActiveAccess, isResolved, openSubscriptionPaywall]);
-
+  // Product details are free: identity, label, overall score and safety
+  // information. Detailed evidence (benefits, study summaries, references) is
+  // only requested for Premium members and is refused by the server otherwise.
+  // Loading waits until the subscription state has resolved so a member isn't
+  // shown a free view and then a Premium one.
   useEffect(() => {
     let active = true;
 
-    if (!hasActiveAccess) {
-      setData(null);
+    if (!isResolved) {
       setLoaded(false);
       return () => {
         active = false;
@@ -1396,7 +1393,10 @@ export default function SupplementInfoModal() {
           const productDetail = await getSupplementById(
             createSupplementProductCatalogId(scanProductId),
             scannerProduct?.productName,
-            { scanRequestId: requestedScanRequestId },
+            {
+              scanRequestId: requestedScanRequestId,
+              includeEvidence: hasActiveAccess,
+            },
           );
           logScanTiming(
             requestedScanRequestId,
@@ -1534,7 +1534,7 @@ export default function SupplementInfoModal() {
       };
     }
 
-    getSupplementById(id, paramName)
+    getSupplementById(id, paramName, { includeEvidence: hasActiveAccess })
       .then((nextData) => {
         if (active) {
           setData(nextData);
@@ -1554,6 +1554,7 @@ export default function SupplementInfoModal() {
   }, [
     effectiveScanSessionId,
     hasActiveAccess,
+    isResolved,
     id,
     isLiveScanSource,
     isTrackedScannedSource,
@@ -1598,10 +1599,10 @@ export default function SupplementInfoModal() {
         return;
       }
 
-      const { data: rankingRows, error } = await supabase
-        .from("supplement_benefits")
-        .select("id, label, score, icon")
-        .in("label", labels);
+      const { data: rankingRows, error } = await fetchPremiumContent(
+        "benefit_label_scores",
+        { labels: labels.slice(0, 20) },
+      );
 
       if (!active) return;
 
@@ -2309,7 +2310,6 @@ export default function SupplementInfoModal() {
 
   useEffect(() => {
     if (
-      !hasActiveAccess ||
       !loaded ||
       !shouldShowProductImage ||
       !productId ||
@@ -2369,16 +2369,11 @@ export default function SupplementInfoModal() {
     };
   }, [
     data,
-    hasActiveAccess,
     loaded,
     productId,
     productImageUrl,
     shouldShowProductImage,
   ]);
-
-  if (!hasActiveAccess) {
-    return <View style={styles.screenRoot} />;
-  }
 
   if (loaded && isProductNotRecognizedFailure) {
     return (
@@ -2994,6 +2989,13 @@ export default function SupplementInfoModal() {
                     ) : null}
                   </View>
                 </>
+              ) : !hasActiveAccess ? (
+                <PremiumLockedCard
+                  title="Research evidence"
+                  body="Benefit scores, study summaries and references are part of SUPPRO Premium. The overall score stays free."
+                  actionLabel="Unlock with Premium"
+                  onOpenPremium={() => openSubscriptionPaywall()}
+                />
               ) : (
                 <Text style={styles.emptyBenefitText}>
                   No linked benefits are listed for this supplement yet.

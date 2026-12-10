@@ -3,7 +3,6 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
 import {
   authenticateSupabaseUser,
-  assertActiveRevenueCatEntitlement,
 } from "../_shared/revenuecat.ts";
 import {
   normalizeFederatedCandidate,
@@ -82,25 +81,8 @@ Deno.serve(async (req) => {
         return jsonResponse(authenticatedUser.body, authenticatedUser.status);
       }
 
-      const finishEntitlement = telemetry.start("revenuecat_entitlement_check", {
-        provider: "revenuecat",
-      });
-      let entitlement;
-      try {
-        entitlement = await assertActiveRevenueCatEntitlement({
-          userId: authenticatedUser.user.id,
-        });
-        finishEntitlement({
-          httpStatus: entitlement.status,
-          success: entitlement.ok,
-        });
-      } catch (error) {
-        finishEntitlement({ success: false, error });
-        throw error;
-      }
-      if (!entitlement.ok) {
-        return jsonResponse(entitlement.body, entitlement.status);
-      }
+      // Choosing a search result is part of free search and Stack building;
+      // the operational rate limit below still applies.
 
       const finishQuota = telemetry.start("quota_check", {
         provider: "supabase",

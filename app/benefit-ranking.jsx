@@ -49,7 +49,7 @@ import {
   PRODUCT_IMAGE_POLL_DELAYS_MS,
   recordPersistedProductImageStates,
 } from "@src/lib/productImages";
-import { supabase } from "@src/lib/supabase";
+import { fetchPremiumContent } from "@src/data/premiumContentApi";
 
 function normalizeParam(value) {
   if (Array.isArray(value)) return value[0] ?? "";
@@ -346,13 +346,9 @@ export default function BenefitRankingScreen() {
       setLoading(true);
       setErrorMessage("");
 
-      const { data, error } = await supabase
-        .from("supplements")
-        .select(
-          "id, name, status, evidence_score, supplement_benefits!inner(id, supplement_name, label, icon, score, ranking_reason)",
-        )
-        .in("status", ["approved", "pending"])
-        .eq("supplement_benefits.label", benefitLabel);
+      const { data, error } = await fetchPremiumContent("benefit_ranking", {
+        benefitLabel,
+      });
 
       if (!active) return;
 

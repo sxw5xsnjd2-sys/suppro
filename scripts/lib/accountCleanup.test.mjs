@@ -91,6 +91,7 @@ function loadAccountCleanupModule(dependencies) {
     "parseWeightKg",
     "QUESTIONNAIRE_STORAGE_KEY",
     "ONBOARDING_DRAFT_STORAGE_KEY",
+    "ONBOARDING_INTRO_COMPLETED_STORAGE_KEY",
     "ONBOARDING_PREMIUM_COMPLETED_STORAGE_KEY",
     "ONBOARDING_RATING_COMPLETED_STORAGE_KEY",
     "ONBOARDING_REFERRAL_SOURCE_STORAGE_KEY",
@@ -132,6 +133,7 @@ return {
     () => null,
     "suppro.onboarding.questionnaire.v1",
     "suppro.onboarding.draft.v1",
+    "suppro.onboarding.introCompleted.v2",
     "suppro.onboarding.premiumCompleted.v1",
     "suppro.onboarding.ratingCompleted.v1",
     "suppro.onboarding.referralSource.v1",
@@ -268,6 +270,7 @@ test("normal sign-out preserves account-scoped supplement data, clears global se
     storageKeys: [
       "suppro.onboarding.questionnaire.v1",
       "suppro.onboarding.draft.v1",
+      "suppro.onboarding.introCompleted.v2",
       "suppro.onboarding.premiumCompleted.v1",
       "suppro.onboarding.ratingCompleted.v1",
       "suppro.onboarding.referralSource.v1",
@@ -294,6 +297,7 @@ test("normal sign-out preserves account-scoped supplement data, clears global se
     [
       "suppro.onboarding.questionnaire.v1",
       "suppro.onboarding.draft.v1",
+      "suppro.onboarding.introCompleted.v2",
       "suppro.onboarding.premiumCompleted.v1",
       "suppro.onboarding.ratingCompleted.v1",
       "suppro.onboarding.referralSource.v1",
@@ -344,6 +348,7 @@ test("delete-account sign-out also removes the deleted user's account-scoped sup
     [
       "suppro.onboarding.questionnaire.v1",
       "suppro.onboarding.draft.v1",
+      "suppro.onboarding.introCompleted.v2",
       "suppro.onboarding.premiumCompleted.v1",
       "suppro.onboarding.ratingCompleted.v1",
       "suppro.onboarding.referralSource.v1",
@@ -394,6 +399,7 @@ test("forceClearDeletedAccountLocalState removes auth storage, resets RevenueCat
     [
       "suppro.onboarding.questionnaire.v1",
       "suppro.onboarding.draft.v1",
+      "suppro.onboarding.introCompleted.v2",
       "suppro.onboarding.premiumCompleted.v1",
       "suppro.onboarding.ratingCompleted.v1",
       "suppro.onboarding.referralSource.v1",

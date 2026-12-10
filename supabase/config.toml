@@ -74,6 +74,18 @@ verify_jwt = true
 import_map = "./functions/search-supplement-products/deno.json"
 entrypoint = "./functions/search-supplement-products/index.ts"
 
+[functions.stacks-discovery]
+enabled = true
+verify_jwt = true
+import_map = "./functions/stacks-discovery/deno.json"
+entrypoint = "./functions/stacks-discovery/index.ts"
+
+[functions.profile-avatar]
+enabled = true
+verify_jwt = true
+import_map = "./functions/profile-avatar/deno.json"
+entrypoint = "./functions/profile-avatar/index.ts"
+
 [functions.resolve-supplement-product]
 enabled = true
 verify_jwt = true
@@ -92,3 +104,21 @@ enabled = true
 # This internal worker performs its own service-role/API-key validation.
 verify_jwt = false
 entrypoint = "./functions/refresh-product-images/index.ts"
+
+[functions.account-access]
+enabled = true
+verify_jwt = true
+import_map = "./functions/account-access/deno.json"
+entrypoint = "./functions/account-access/index.ts"
+
+[functions.scan-barcode]
+enabled = true
+verify_jwt = true
+import_map = "./functions/scan-barcode/deno.json"
+entrypoint = "./functions/scan-barcode/index.ts"
+
+[functions.premium-content]
+enabled = true
+verify_jwt = true
+import_map = "./functions/premium-content/deno.json"
+entrypoint = "./functions/premium-content/index.ts"
