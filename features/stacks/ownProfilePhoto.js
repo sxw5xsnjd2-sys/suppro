@@ -6,7 +6,10 @@ import {
   removeOwnProfilePhoto,
   uploadOwnProfilePhoto,
 } from "@/features/stacks/profilePhotoApi";
-import { pickProfilePhoto } from "@/features/stacks/profilePhotoPicker";
+import {
+  pickProfilePhoto,
+  preloadProfilePhotoPicker,
+} from "@/features/stacks/profilePhotoPicker";
 import {
   getProfilePhotoErrorKind,
   getProfilePhotoErrorMessage,
@@ -59,6 +62,14 @@ function saveOwnPhoto(accountId, url) {
   setOwnPhoto({ accountId, url });
 }
 
+// Uploads the member's new photo and shows it everywhere once it's stored.
+// Onboarding starts this without waiting, so the next step isn't held up.
+export async function uploadAndShowOwnProfilePhoto(accountId, base64) {
+  const url = await uploadOwnProfilePhoto(base64);
+  if (accountId) saveOwnPhoto(accountId, url);
+  return url;
+}
+
 /* ----------------------------------------
    Editing (Me tab)
 ----------------------------------------- */
@@ -86,6 +97,7 @@ export function useProfilePhotoEditor({ accountId, hasProfile, onRequireUsername
   useFocusEffect(
     useCallback(() => {
       refreshOwnProfilePhoto(ownerId);
+      if (ownerId) preloadProfilePhotoPicker();
     }, [ownerId])
   );
 
@@ -171,7 +183,9 @@ export function useProfilePhotoEditor({ accountId, hasProfile, onRequireUsername
 
   return {
     photoUrl,
-    busy: removing || Boolean(preview?.saving),
+    // Includes preparing a just-chosen photo, so the avatar shows a spinner
+    // rather than nothing happening.
+    busy: removing || picking || Boolean(preview?.saving),
     hasPhoto: Boolean(photoUrl),
     openPhotoOptions,
     previewProps: {

@@ -444,3 +444,22 @@ test("search tab route is part of the semantic visible tab configuration", () =>
   assert.match(layout, /VISIBLE_TAB_ROUTES/u);
   assert.match(layout, /name="search"[\s\S]*?title: "Search"/u);
 });
+
+test("opening a Search result doesn't wait for search history", () => {
+  const content = readFileSync(
+    new URL("../../features/search/components/SupplementSearchContent.jsx", import.meta.url),
+    "utf8"
+  );
+  const handler = content.slice(
+    content.indexOf("const handleSelect = async"),
+    content.indexOf("const handleSaveCustomSupplement")
+  );
+  // History reads storage and refreshes scores over the network, so it runs
+  // after navigation and isn't awaited.
+  assert.doesNotMatch(handler, /await recordSearchSelectionHistory/u);
+  assert.ok(
+    handler.indexOf("navigateWithDescriptor(navigationDescriptor);") <
+      handler.indexOf("recordSearchSelectionHistory(")
+  );
+  assert.match(handler, /\.then\(refreshRecentSearches\)\s*\.catch\(/u);
+});

@@ -201,6 +201,11 @@ export function refreshSupplementReminderPermission() {
   return controller.refreshPermission();
 }
 
+export function markSupplementReminderPromptHandled() {
+  if (!IS_SUPPLEMENT_REMINDERS_SUPPORTED) return Promise.resolve();
+  return controller.markPermissionPromptHandled();
+}
+
 export function maybePromptForSupplementReminderPermission() {
   if (!IS_SUPPLEMENT_REMINDERS_SUPPORTED) return Promise.resolve(false);
   return controller.maybePromptForPermission();

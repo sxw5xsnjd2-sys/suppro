@@ -1,6 +1,5 @@
-import React, { useState } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { router } from "expo-router";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import {
   OnboardingCTA,
   OnboardingShell,
@@ -9,27 +8,51 @@ import {
 } from "./v6Primitives";
 import AppleHealthLogoAsset from "@/assets/icons/apple-health-logo-1.png";
 import {
-  markOnboardingAppleHealthComplete,
   markOnboardingAppleHealthConnectRequested,
   markOnboardingAppleHealthOffered,
 } from "@src/lib/onboarding";
 import { supabase } from "@src/lib/supabase";
+import { getAppleHealthPermissionRequestState } from "@/features/health/appleHealth";
 import { requestOnboardingAppleHealthPermissions } from "@/features/health/onboardingAppleHealth";
+import { syncAppleHealthAfterAuthentication } from "@/features/health/useAppleHealthConnection";
 import { typography } from "@/theme";
+
+async function getSignedInUserId() {
+  const { data } = await supabase.auth.getSession();
+  return data?.session?.user?.id ?? null;
+}
+
+// Offered once per new account: connecting, denying and "Not now" all
+// continue. The root gate then opens the next step (reminders) or the free
+// home screen. A finished permission sheet doesn't mean every read permission
+// was granted (HealthKit doesn't say), so nothing here assumes it was.
+async function goToNextStep() {
+  await markOnboardingAppleHealthOffered(await getSignedInUserId());
+}
 
 export default function OnboardingAppleHealthScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // "checking" until HealthKit says whether this iPhone has answered the
+  // permission sheet before (for SUPPRO, possibly for another account).
+  const [permissionState, setPermissionState] = useState("checking");
 
-  // Offered once per account: connecting, denying and "Not now" all finish
-  // onboarding and open the free home screen. A finished permission dialog
-  // doesn't mean every read permission was granted (HealthKit doesn't say),
-  // so nothing here assumes it was.
-  async function goToNextStep() {
-    const { data } = await supabase.auth.getSession();
-    await markOnboardingAppleHealthComplete();
-    await markOnboardingAppleHealthOffered(data?.session?.user?.id ?? null);
-    router.replace("/");
-  }
+  useEffect(() => {
+    let active = true;
+    getAppleHealthPermissionRequestState()
+      .catch(() => "unknown")
+      .then((state) => {
+        if (!active) return;
+        if (state === "unavailable") {
+          // No Health app here (e.g. some iPads): nothing to offer.
+          goToNextStep().catch(() => setPermissionState("unknown"));
+          return;
+        }
+        setPermissionState(state);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function handleConnectAppleHealth() {
     if (isSubmitting) {
@@ -39,14 +62,19 @@ export default function OnboardingAppleHealthScreen() {
     setIsSubmitting(true);
 
     try {
+      const userId = await getSignedInUserId();
       try {
-        await markOnboardingAppleHealthConnectRequested();
+        await markOnboardingAppleHealthConnectRequested(userId);
       } catch {
         // The onboarding step can still continue if this local marker fails.
       }
 
       try {
+        // If this iPhone already answered, iOS doesn't ask again; the
+        // existing choice in the Health app applies.
         await requestOnboardingAppleHealthPermissions();
+        // Links Apple Health to this account and imports recent data.
+        await syncAppleHealthAfterAuthentication();
       } catch {
         // Permission denial, cancellation, or availability issues still advance onboarding.
       }
@@ -70,6 +98,16 @@ export default function OnboardingAppleHealthScreen() {
       setIsSubmitting(false);
     }
   }
+
+  if (permissionState === "checking") {
+    return (
+      <View style={styles.loadingScreen}>
+        <ActivityIndicator color={onboardingV6.primaryDk} />
+      </View>
+    );
+  }
+
+  const alreadyAnswered = permissionState === "requested";
 
   return (
     <OnboardingShell
@@ -118,8 +156,9 @@ export default function OnboardingAppleHealthScreen() {
         />
 
         <Text style={styles.reassuranceText}>
-          You choose what to share and can change permissions anytime in the
-          Health app.
+          {alreadyAnswered
+            ? "This iPhone already has Health permissions for SUPPRO. Connecting uses them as they are; you can change them anytime in the Health app."
+            : "You choose what to share and can change permissions anytime in the Health app."}
         </Text>
       </View>
     </OnboardingShell>
@@ -131,8 +170,15 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: "center",
   },
+  loadingScreen: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: onboardingV6.paper,
+  },
   heroWrap: {
     alignItems: "center",
+    paddingHorizontal: onboardingV6.sidePadding,
   },
   logoTile: {
     width: 72,

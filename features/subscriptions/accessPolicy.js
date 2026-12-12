@@ -139,14 +139,21 @@ export function resolveRevenueCatAccessState({
   isLoading = false,
   isIdentitySyncing = false,
   configurationError = "",
+  statusCheckError = "",
   premiumActive = false,
 }) {
   const hasConfigurationError =
     typeof configurationError === "string" && configurationError.trim().length > 0;
+  const hasStatusCheckError =
+    !isReady &&
+    !isLoading &&
+    typeof statusCheckError === "string" &&
+    statusCheckError.trim().length > 0;
   const hasActiveAccess = premiumActive === true;
   const isResolved =
     hasActiveAccess ||
     hasConfigurationError ||
+    hasStatusCheckError ||
     (isReady && !isLoading && !isIdentitySyncing);
 
   let status = "checking";
@@ -158,6 +165,9 @@ export function resolveRevenueCatAccessState({
   } else if (hasConfigurationError) {
     status = "inactive";
     reason = "configuration_error";
+  } else if (hasStatusCheckError) {
+    status = "inactive";
+    reason = "status_check_failed";
   } else if (isIdentitySyncing) {
     status = "checking";
     reason = "syncing_revenuecat_identity";
@@ -389,4 +399,46 @@ export function resolveBackNavigationAction({
   fallbackHref = "/",
 }) {
   return canGoBack ? { type: "back" } : { type: "replace", href: fallbackHref };
+}
+
+// What the Premium section in Settings shows. Two independent checks can
+// answer: the RevenueCat SDK on the device and the account-access Edge
+// Function (which asks RevenueCat's REST API with the server key). Either one
+// reporting an active entitlement is verified Premium; a successful check
+// without one is Free. Only when neither check has succeeded is the status
+// unknown, and that is a genuine failure the member can retry. A failed
+// request is never read as Free, and Premium is never assumed.
+//   client: { hasActiveAccess, isResolved, reason } from resolveRevenueCatAccessState
+//   server: { status: "idle" | "loading" | "ready" | "error", access }
+export const SUBSCRIPTION_STATUS_VIEWS = Object.freeze({
+  CHECKING: "checking",
+  PREMIUM: "premium",
+  FREE: "free",
+  UNAVAILABLE: "unavailable",
+});
+
+const CLIENT_FAILURE_REASONS = new Set(["configuration_error", "status_check_failed"]);
+
+export function resolveSubscriptionStatusView({ client = {}, server = {} } = {}) {
+  const serverTier =
+    server.status === "ready" && server.access && typeof server.access === "object"
+      ? server.access.tier
+      : null;
+
+  if (client.hasActiveAccess === true || serverTier === "premium") {
+    return SUBSCRIPTION_STATUS_VIEWS.PREMIUM;
+  }
+
+  const clientFailed = CLIENT_FAILURE_REASONS.has(client.reason);
+  const clientCheckedFree = client.isResolved === true && !clientFailed;
+
+  if (serverTier === "free" || clientCheckedFree) {
+    return SUBSCRIPTION_STATUS_VIEWS.FREE;
+  }
+
+  // Neither check has confirmed anything yet: wait for the server unless it
+  // has already failed.
+  return server.status === "error"
+    ? SUBSCRIPTION_STATUS_VIEWS.UNAVAILABLE
+    : SUBSCRIPTION_STATUS_VIEWS.CHECKING;
 }

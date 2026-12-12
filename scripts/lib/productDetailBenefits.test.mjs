@@ -99,7 +99,13 @@ test("overall evidence remains separate from product-benefit display", () => {
 
 test("ingredient rows render the normalized dose contract and explicit statuses", () => {
   assert.match(detailSource, /item\?\.dosePresentation\?\.displayText/u);
-  assert.match(detailSource, /item\?\.dosePresentation\?\.statusLabel/u);
+  // The status label is resolved by doseAssessmentAccess.js, which keeps
+  // dose-adequacy assessments for Premium members.
+  assert.match(detailSource, /resolveDoseStatusDisplay\(\{\s*ingredient: item,\s*hasActiveAccess,/u);
+  assert.match(
+    readFileSync(new URL("../../features/supplements/doseAssessmentAccess.js", import.meta.url), "utf8"),
+    /ingredient\?\.dosePresentation\?\.statusLabel/u,
+  );
   assert.match(detailSource, /logDoseContractDiagnostic/u);
   assert.match(detailSource, /dose_could_not_be_parsed:/u);
   assert.match(detailSource, /dose_not_verified:/u);

@@ -4,11 +4,13 @@ import { authenticateSupabaseUser } from "../_shared/revenuecat.ts";
 import {
   admitMonthlyUsage,
   finalizeMonthlyUsage,
+  recordScanRecoveryAttempt,
   resolveAccountTier,
 } from "../_shared/access.ts";
 import {
   ACCESS_ERROR_CODES,
   buildBarcodeResourceKey,
+  interpretRecoveryAttempt,
   interpretScanAdmission,
   SCAN_RESERVATION_TTL_SECONDS,
 } from "../_shared/access-policy.js";
@@ -4717,6 +4719,21 @@ Deno.serve(async (req) => {
           // this product already succeeded: improving it is not another scan.
           meteredScan =
             scanAdmission.action === "proceed" && scanAdmission.metered === true;
+          // Adding a product scan-barcode confirmed is missing is free, within
+          // a few attempts per recovery. Each attempt is counted before any
+          // OCR or model work.
+          if (scanAdmission.action === "proceed" && scanAdmission.recovery === true) {
+            const attempt = interpretRecoveryAttempt(
+              await recordScanRecoveryAttempt(adminSupabase, {
+                userId: authenticatedUser.user.id,
+                operationId: scanOperationId,
+                resourceKey: scanResourceKey,
+              }),
+            );
+            if (attempt.action === "reject") {
+              return jsonResponse(attempt.body, attempt.status);
+            }
+          }
         }
 
         const ingredientsOcr = await tryFetchAzureIngredientPanelOcr(

@@ -9,6 +9,7 @@ import {
 import { APPLE_HEALTH_ENTRY_SOURCE } from "./metricDefinitions";
 import { useHealthStore } from "./store";
 import { hasRequestedOnboardingAppleHealthConnect } from "@src/lib/onboarding";
+import { supabase } from "@src/lib/supabase";
 
 export const APPLE_HEALTH_TITLE = "Apple Health";
 export const APPLE_HEALTH_SETTINGS_SUBTITLE =
@@ -151,8 +152,11 @@ export async function syncAppleHealthAfterAuthentication() {
   }
 
   const currentState = useHealthStore.getState();
+  const { data: sessionData } = await supabase.auth.getSession();
   const shouldSync =
-    (await hasRequestedOnboardingAppleHealthConnect()) ||
+    (await hasRequestedOnboardingAppleHealthConnect(
+      sessionData?.session?.user?.id ?? null
+    )) ||
     currentState.connection === "connected" ||
     hasLinkedAppleHealthState(currentState);
 

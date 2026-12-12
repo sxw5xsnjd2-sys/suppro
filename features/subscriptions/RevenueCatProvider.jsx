@@ -6,8 +6,15 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { supabase } from "@src/lib/supabase";
+import {
+  countTapTimingEvent,
+  finishTapTiming,
+  markTapTiming,
+  markTapTimingFollowUp,
+} from "@src/lib/tapTiming";
 import { hasNonAnonymousUser } from "@src/lib/authState";
 import { getUserAuthProvider, getUserDisplayName } from "@src/lib/account";
 import {
@@ -42,7 +49,7 @@ const EXISTING_SUBSCRIPTION_RETRY_MESSAGE =
 const REVENUECAT_REFRESH_TIMEOUT_MS = 12000;
 const REVENUECAT_IDENTITY_TIMEOUT_MS = 12000;
 const REVENUECAT_RESTORE_TIMEOUT_MS = 15000;
-const REVENUECAT_PAYWALL_TIMEOUT_MS = 15000;
+const REVENUECAT_STATUS_RETRY_DELAY_MS = 4000;
 const REVENUECAT_SUBSCRIBER_ATTRIBUTES_CACHE_KEY =
   "suppro:revenuecat:subscriber-attributes:v1";
 const EXISTING_SUBSCRIPTION_MESSAGE_PATTERNS = [
@@ -333,10 +340,14 @@ function resolveExistingSubscriptionCheckResult({
 }
 
 export function RevenueCatProvider({ children }) {
+  countTapTimingEvent("revenueCatProviderRenders");
   const revenueCatSdk = useMemo(() => getRevenueCatSdk(), []);
   const [isReady, setIsReady] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [configurationError, setConfigurationError] = useState("");
+  // RevenueCat is set up but the last status check failed (network, timeout).
+  // Unlike configurationError this clears on the next successful check.
+  const [statusCheckError, setStatusCheckError] = useState("");
   const [actionError, setActionError] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [configurationMode, setConfigurationMode] = useState("missing");
@@ -351,6 +362,7 @@ export function RevenueCatProvider({ children }) {
   const [isOpeningCustomerCenter, setIsOpeningCustomerCenter] = useState(false);
 
   const hasConfiguredRef = useRef(false);
+  const latestCustomerInfoRef = useRef(null);
   const currentIdentifiedAppUserIdRef = useRef(null);
   const identitySyncPromiseRef = useRef(null);
   const identitySyncTargetRef = useRef("");
@@ -392,10 +404,22 @@ export function RevenueCatProvider({ children }) {
         isLoading,
         isIdentitySyncing,
         configurationError,
+        statusCheckError,
         premiumActive,
       }),
-    [configurationError, isIdentitySyncing, isLoading, isReady, premiumActive],
+    [
+      configurationError,
+      isIdentitySyncing,
+      isLoading,
+      isReady,
+      premiumActive,
+      statusCheckError,
+    ],
   );
+
+  useEffect(() => {
+    latestCustomerInfoRef.current = customerInfo;
+  }, [customerInfo]);
 
   const syncSubscriberAttributes = async (user) => {
     if (!hasConfiguredRef.current) return null;
@@ -567,6 +591,7 @@ export function RevenueCatProvider({ children }) {
         invalidateCustomerInfo &&
         typeof revenueCatSdk.Purchases.invalidateCustomerInfoCache === "function"
       ) {
+        countTapTimingEvent("rcInvalidateCustomerInfo");
         await withRevenueCatTimeout(
           Promise.resolve(revenueCatSdk.Purchases.invalidateCustomerInfoCache()),
           "RevenueCat took too long to refresh cached customer info.",
@@ -575,6 +600,7 @@ export function RevenueCatProvider({ children }) {
       }
 
       if (syncPurchases) {
+        countTapTimingEvent("rcSyncPurchases");
         try {
           if (
             typeof revenueCatSdk.Purchases.syncPurchasesForResult === "function"
@@ -609,44 +635,59 @@ export function RevenueCatProvider({ children }) {
 
       logDevelopmentDiagnostic("log", "[revenuecat] Getting offerings...");
 
-      const [nextCustomerInfo, nextOfferings, nextAppUserId] =
-        await withRevenueCatTimeout(
-          Promise.all([
-            revenueCatSdk.Purchases.getCustomerInfo(),
-            revenueCatSdk.Purchases.getOfferings().catch((error) => {
-              logBuildAwareDiagnostic(
-                "warn",
-                "[revenuecat] Failed to fetch offerings",
-                {
-                  developmentDetails: {
-                    message:
-                      typeof error?.message === "string"
-                        ? error.message
-                        : "Unknown error",
-                  },
-                },
-              );
-              return null;
-            }),
-            revenueCatSdk.Purchases.getAppUserID(),
-          ]),
-          "RevenueCat took too long to refresh subscription status.",
-          REVENUECAT_REFRESH_TIMEOUT_MS,
+      // Offerings (the paywall's products, fetched from the App Store) can be
+      // slow or fail in development and sandbox builds. They have their own
+      // timeout so they can never make the subscription status look
+      // unknown.
+      countTapTimingEvent("rcGetOfferings");
+      countTapTimingEvent("rcGetCustomerInfo");
+      const offeringsPromise = withRevenueCatTimeout(
+        revenueCatSdk.Purchases.getOfferings(),
+        "RevenueCat took too long to load offerings.",
+        REVENUECAT_REFRESH_TIMEOUT_MS,
+      ).catch((error) => {
+        logBuildAwareDiagnostic(
+          "warn",
+          "[revenuecat] Failed to fetch offerings",
+          {
+            developmentDetails: {
+              message:
+                typeof error?.message === "string"
+                  ? error.message
+                  : "Unknown error",
+            },
+          },
         );
+        return null;
+      });
 
+      const [nextCustomerInfo, nextAppUserId] = await withRevenueCatTimeout(
+        Promise.all([
+          revenueCatSdk.Purchases.getCustomerInfo(),
+          revenueCatSdk.Purchases.getAppUserID(),
+        ]),
+        "RevenueCat took too long to refresh subscription status.",
+        REVENUECAT_REFRESH_TIMEOUT_MS,
+      );
+
+      if (isMountedRef.current) {
+        setCustomerInfo(nextCustomerInfo);
+        setAppUserId(nextAppUserId);
+        // A status check that failed earlier (e.g. a slow first launch) has
+        // now succeeded: the account is checked, so clear the warning.
+        setStatusCheckError("");
+        if (hasConfiguredRef.current) setIsReady(true);
+      }
+
+      const nextOfferings = await offeringsPromise;
       if (nextOfferings) {
         logDevelopmentDiagnostic("log", "[revenuecat] Offerings loaded", {
           currentOfferingId: nextOfferings.current?.identifier ?? null,
           offeringIds: Object.keys(nextOfferings.all ?? {}),
         });
-      }
-
-      if (isMountedRef.current) {
-        setCustomerInfo(nextCustomerInfo);
-        if (nextOfferings) {
+        if (isMountedRef.current) {
           setOfferings(nextOfferings);
         }
-        setAppUserId(nextAppUserId);
       }
 
       return {
@@ -655,6 +696,18 @@ export function RevenueCatProvider({ children }) {
         appUserId: nextAppUserId,
       };
     } catch (error) {
+      logBuildAwareDiagnostic(
+        "warn",
+        "[revenuecat] Subscription status check failed",
+        {
+          developmentDetails: {
+            name: typeof error?.name === "string" ? error.name : null,
+            code: error?.code ?? null,
+            message:
+              typeof error?.message === "string" ? error.message : "Unknown error",
+          },
+        },
+      );
       if (isMountedRef.current) {
         setActionError(
           toRevenueCatErrorMessage(
@@ -671,6 +724,35 @@ export function RevenueCatProvider({ children }) {
       if (!silent && isMountedRef.current) {
         setIsRefreshing(false);
       }
+    }
+  };
+
+  const syncPurchasesQuietly = async () => {
+    try {
+      if (typeof revenueCatSdk.Purchases.syncPurchasesForResult === "function") {
+        await withRevenueCatTimeout(
+          revenueCatSdk.Purchases.syncPurchasesForResult(),
+          "RevenueCat took too long to sync purchases.",
+          REVENUECAT_REFRESH_TIMEOUT_MS,
+        );
+      } else if (typeof revenueCatSdk.Purchases.syncPurchases === "function") {
+        await withRevenueCatTimeout(
+          Promise.resolve(revenueCatSdk.Purchases.syncPurchases()),
+          "RevenueCat took too long to sync purchases.",
+          REVENUECAT_REFRESH_TIMEOUT_MS,
+        );
+      }
+    } catch (error) {
+      logBuildAwareDiagnostic(
+        "warn",
+        "[revenuecat] Failed to move an earlier purchase to this account",
+        {
+          developmentDetails: {
+            message:
+              typeof error?.message === "string" ? error.message : "Unknown error",
+          },
+        },
+      );
     }
   };
 
@@ -706,6 +788,14 @@ export function RevenueCatProvider({ children }) {
 
       try {
         if (identityAction === "log_in" && nextIdentifiedAppUserId) {
+          // A purchase made on the onboarding paywall, before the account
+          // existed, belongs to RevenueCat's anonymous customer. logIn()
+          // merges it into a new account; if it didn't (the account already
+          // had a RevenueCat record), syncing the receipt moves it across.
+          const purchasedBeforeSignIn =
+            !currentIdentifiedAppUserIdRef.current &&
+            isPremiumActive(latestCustomerInfoRef.current);
+          countTapTimingEvent("rcLogIn");
           const result = await withRevenueCatTimeout(
             revenueCatSdk.Purchases.logIn(nextIdentifiedAppUserId),
             "RevenueCat took too long to sync your account.",
@@ -715,6 +805,10 @@ export function RevenueCatProvider({ children }) {
 
           if (isMountedRef.current) {
             setCustomerInfo(result.customerInfo);
+          }
+
+          if (purchasedBeforeSignIn && !isPremiumActive(result.customerInfo)) {
+            await syncPurchasesQuietly();
           }
         } else if (identityAction === "log_out") {
           const nextCustomerInfo = await withRevenueCatTimeout(
@@ -956,6 +1050,9 @@ export function RevenueCatProvider({ children }) {
         currentIdentifiedAppUserIdRef.current = initialAppUserId ?? null;
 
         customerInfoListener = (nextCustomerInfo) => {
+          // Set now, not after the next render: a purchase is verified from
+          // it if the status check after the paywall fails.
+          latestCustomerInfoRef.current = nextCustomerInfo;
           if (isMountedRef.current) {
             setCustomerInfo(nextCustomerInfo);
           }
@@ -977,9 +1074,17 @@ export function RevenueCatProvider({ children }) {
         }
       } catch (error) {
         if (isMountedRef.current) {
-          setConfigurationError(
-            toRevenueCatErrorMessage(error, "RevenueCat failed to initialize."),
+          const message = toRevenueCatErrorMessage(
+            error,
+            "RevenueCat failed to initialize.",
           );
+          // Once configured, a failed first status check is temporary: it's
+          // retried rather than reported as a configuration problem.
+          if (hasConfiguredRef.current) {
+            setStatusCheckError(message);
+          } else {
+            setConfigurationError(message);
+          }
         }
       } finally {
         if (isMountedRef.current) {
@@ -1190,10 +1295,14 @@ export function RevenueCatProvider({ children }) {
     }
   };
 
+  // refreshBeforePresenting false opens the paywall from the status already
+  // held (see openSubscriptionPaywall), waiting only for an account switch
+  // still in progress so a purchase goes to the signed-in account.
   const presentPremiumPaywall = async ({
     ifNeeded = true,
     offering = currentOffering,
     checkExistingSubscription = false,
+    refreshBeforePresenting = true,
     restoreExistingSubscription = false,
   } = {}) => {
     if (!hasConfiguredRef.current) return false;
@@ -1204,6 +1313,7 @@ export function RevenueCatProvider({ children }) {
 
     try {
       if (checkExistingSubscription) {
+        markTapTiming("checking existing subscription with RevenueCat");
         const decision = await checkExistingSubscriptionBeforePaywall({
           shouldRestore: restoreExistingSubscription,
         });
@@ -1215,13 +1325,20 @@ export function RevenueCatProvider({ children }) {
         if (!decision.shouldPresentPaywall) {
           return false;
         }
-      } else {
+      } else if (refreshBeforePresenting) {
         const preparedState = await prepareSubscriptionAccess();
         if (isPremiumActive(preparedState?.customerInfo)) {
           if (isMountedRef.current) {
             setActionError("");
             setActionMessage(EXISTING_SUBSCRIPTION_RESTORED_MESSAGE);
           }
+          return true;
+        }
+      } else if (identitySyncPromiseRef.current) {
+        markTapTiming("waiting for RevenueCat account switch");
+        await identitySyncPromiseRef.current;
+        if (isPremiumActive(latestCustomerInfoRef.current)) {
+          finishTapTiming("already Premium after account switch");
           return true;
         }
       }
@@ -1234,20 +1351,27 @@ export function RevenueCatProvider({ children }) {
       }
 
       const options = offering ? { offering } : {};
+      // Prices come with the offering: when it was loaded at launch the
+      // paywall can show them at once; otherwise it fetches them itself.
+      // RevenueCat doesn't tell the app when the paywall is on screen, only
+      // when it closes, so "requested" is the last moment the app can time.
+      const paywallTrace = finishTapTiming("paywall presentation requested", {
+        offeringLoaded: Boolean(offering),
+        pricesLoaded: Boolean(
+          offering?.availablePackages?.some((pkg) => pkg?.product?.priceString),
+        ),
+      });
+      // No timeout: RevenueCat resolves this only when the paywall closes
+      // (purchase, restore or dismissal), however long the customer takes.
       const paywallResult = ifNeeded
-        ? await withRevenueCatTimeout(
-            revenueCatSdk.RevenueCatUI.presentPaywallIfNeeded({
-              requiredEntitlementIdentifier: REVENUECAT_ENTITLEMENT_ID,
-              ...options,
-            }),
-            "The paywall took too long to open. Please try again.",
-            REVENUECAT_PAYWALL_TIMEOUT_MS,
-          )
-        : await withRevenueCatTimeout(
-            revenueCatSdk.RevenueCatUI.presentPaywall(options),
-            "The paywall took too long to open. Please try again.",
-            REVENUECAT_PAYWALL_TIMEOUT_MS,
-          );
+        ? await revenueCatSdk.RevenueCatUI.presentPaywallIfNeeded({
+            requiredEntitlementIdentifier: REVENUECAT_ENTITLEMENT_ID,
+            ...options,
+          })
+        : await revenueCatSdk.RevenueCatUI.presentPaywall(options);
+      markTapTimingFollowUp(paywallTrace, "paywall closed", {
+        result: paywallResult,
+      });
 
       if (
         paywallResult === revenueCatSdk.PAYWALL_RESULT.PURCHASED ||
@@ -1258,7 +1382,13 @@ export function RevenueCatProvider({ children }) {
           invalidateCustomerInfo: true,
           syncPurchases: paywallResult === revenueCatSdk.PAYWALL_RESULT.RESTORED,
         });
-        const nextCustomerInfo = nextCustomerState?.customerInfo ?? null;
+        // If that check fails, the customer info RevenueCat sent with the
+        // purchase or restore (through the listener) still verifies it.
+        const nextCustomerInfo =
+          nextCustomerState?.customerInfo ?? latestCustomerInfoRef.current;
+        markTapTimingFollowUp(paywallTrace, "purchase checked", {
+          premium: isPremiumActive(nextCustomerInfo),
+        });
         if (isMountedRef.current) {
           setCustomerInfo(nextCustomerInfo);
           setActionMessage(
@@ -1386,12 +1516,37 @@ export function RevenueCatProvider({ children }) {
     }
   };
 
+  // A failed status check is retried once shortly afterwards and whenever the
+  // app returns to the foreground, so a slow first launch doesn't leave the
+  // status unknown for the rest of the session.
+  useEffect(() => {
+    if (!statusCheckError) return undefined;
+
+    const retry = () => {
+      refreshState({ silent: true, invalidateCustomerInfo: true }).catch(
+        () => null,
+      );
+    };
+    const timer = setTimeout(retry, REVENUECAT_STATUS_RETRY_DELAY_MS);
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") retry();
+    });
+
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+    };
+    // refreshState only reads refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusCheckError]);
+
   const value = useMemo(
     () => ({
       isReady,
       isLoading,
       configurationMode,
       configurationError,
+      statusCheckError,
       actionError,
       actionMessage,
       customerInfo,
@@ -1429,6 +1584,7 @@ export function RevenueCatProvider({ children }) {
       appUserId,
       configurationError,
       configurationMode,
+      statusCheckError,
       currentOffering,
       customerInfo,
       lapsedOffering,

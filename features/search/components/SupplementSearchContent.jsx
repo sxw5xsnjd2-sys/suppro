@@ -23,6 +23,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
+import { useFloatingTabBarInset } from "@/components/common/layout/floatingTabBar";
 import {
   AppButton,
   AppHeader,
@@ -55,6 +56,7 @@ import {
   createLatencyTrace,
   createLatencyTraceId,
 } from "@src/lib/latencyTelemetry";
+import { markTapTiming, startTapTiming } from "@src/lib/tapTiming";
 
 function trimString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -334,6 +336,8 @@ export function SupplementSearchContent({
   const [resolvingId, setResolvingId] = useState("");
   const trimmedQuery = useMemo(() => query.trim(), [query]);
   const standalone = presentation === "standalone";
+  // On the Search tab, results scroll behind the floating tab bar.
+  const tabBarInset = useFloatingTabBarInset();
   const safeBackAction = useMemo(
     () =>
       resolveBackNavigationAction({
@@ -420,12 +424,14 @@ export function SupplementSearchContent({
 
   const navigateWithDescriptor = (descriptor) => {
     const target = { pathname: descriptor.pathname, params: descriptor.params };
+    markTapTiming("navigation requested", { pathname: descriptor.pathname });
     if (descriptor.action === "navigate") router.navigate(target);
     else if (descriptor.action === "replace") router.replace(target);
     else router.push(target);
   };
 
   const handleSelect = async (selectedItem) => {
+    startTapTiming("search:open-product");
     if (!requireSubscriptionAccess("supplement_info") || resolvingId) return;
     const latencyTrace = createLatencyTrace({
       traceId: createLatencyTraceId("external_product_selection"),
@@ -443,6 +449,7 @@ export function SupplementSearchContent({
       selectionControllerRef.current?.abort();
       selectionControllerRef.current = new AbortController();
       setResolvingId(item.id);
+      markTapTiming("resolving product before opening it");
       const finishResolution = latencyTrace.start(
         "resolve_supplement_product_total",
         { provider: trimString(item?.providerDescriptor?.provider) },
@@ -511,15 +518,6 @@ export function SupplementSearchContent({
             };
     }
 
-    try {
-      const items = await recordSearchSelectionHistory({
-        item,
-        navigationDescriptor,
-      }, { telemetry: latencyTrace });
-      refreshRecentSearches(items);
-    } catch {
-      // History failure must not block a valid navigation handoff.
-    }
     setResolvingId("");
     navigateWithDescriptor(navigationDescriptor);
     finishTapToNavigation({
@@ -529,6 +527,17 @@ export function SupplementSearchContent({
       resultStatus: "navigated",
       success: true,
     });
+
+    // Recorded once the product is opening: it reads storage and refreshes
+    // history scores over the network, which used to delay every tap.
+    recordSearchSelectionHistory({
+      item,
+      navigationDescriptor,
+    }, { telemetry: latencyTrace })
+      .then(refreshRecentSearches)
+      .catch(() => {
+        // History failure must not block a valid navigation handoff.
+      });
   };
 
   const handleSaveCustomSupplement = async (values) => {
@@ -650,7 +659,10 @@ export function SupplementSearchContent({
             }
             automaticallyAdjustKeyboardInsets
             showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.resultsContent}
+            contentContainerStyle={[
+              styles.resultsContent,
+              { paddingBottom: spacing.xl + tabBarInset },
+            ]}
             renderItem={({ item }) => (
               <SearchResultCard
                 item={item}

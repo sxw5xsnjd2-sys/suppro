@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  describeProductAddition,
   formatAllowanceResetDate,
   formatScanAllowanceLabel,
   isFreeAction,
@@ -87,4 +89,87 @@ test("only quota and Premium answers open the paywall; outages never do", () => 
 test("reset dates come from the server timestamp", () => {
   assert.match(formatAllowanceResetDate("2026-12-01T00:00:00+00:00"), /^(1 December|30 November)$/);
   assert.equal(formatAllowanceResetDate("not a date"), "");
+});
+
+/* ---------- Adding a product a scan didn't find ---------- */
+const FREE_SCANS = { status: "available", remaining: 2, limit: 3 };
+
+test("the scanner only promises a free addition when the server granted one", () => {
+  assert.deepEqual(
+    describeProductAddition({ recovery: { status: "recovery", recoveries: null }, scanAccess: FREE_SCANS }),
+    { kind: "free", message: "Adding it won't use one of your free scans." }
+  );
+  // Not known yet, the request failed, or the product isn't eligible: no promise.
+  for (const recovery of [null, { status: "not_eligible" }, { status: "unmetered" }]) {
+    assert.deepEqual(describeProductAddition({ recovery, scanAccess: FREE_SCANS }), {
+      kind: "none",
+      message: "",
+    });
+  }
+  // Premium has no limits to explain.
+  assert.equal(
+    describeProductAddition({
+      recovery: { status: "recovery_limit", recoveries: { limit: 10, used: 10 } },
+      scanAccess: { status: "unlimited" },
+    }).kind,
+    "none"
+  );
+});
+
+test("with the monthly additions used up, the message uses the server's limit and reset date", () => {
+  const result = describeProductAddition({
+    recovery: {
+      status: "recovery_limit",
+      recoveries: { limit: 10, used: 10, remaining: 0, resetsAt: "2027-01-01T12:00:00Z" },
+    },
+    scanAccess: { status: "exhausted", remaining: 0, limit: 3 },
+  });
+  assert.equal(result.kind, "limit_reached");
+  assert.match(result.message, /already added 10 products/u);
+  assert.match(result.message, /This scan didn't use one of your free scans\./u);
+  assert.match(result.message, /from 1 January, or with SUPPRO Premium/u);
+  assert.doesNotMatch(result.message, /won't use one of your free scans/u);
+
+  // Another limit from the server is shown as given, never a hard-coded 10.
+  assert.match(
+    describeProductAddition({
+      recovery: { status: "recovery_limit", recoveries: { limit: 4, used: 4 } },
+      scanAccess: FREE_SCANS,
+    }).message,
+    /already added 4 products/u
+  );
+});
+
+test("the addition allowance stays hidden until someone past it tries to add a product", () => {
+  // No count is ever shown while additions remain.
+  const free = describeProductAddition({
+    recovery: {
+      status: "recovery",
+      recoveries: { limit: 10, used: 3, remaining: 7, resetsAt: "2027-01-01T00:00:00Z" },
+    },
+    scanAccess: FREE_SCANS,
+  });
+  assert.doesNotMatch(free.message, /\d/u);
+  assert.doesNotMatch(free.message, /remaining|left|additions/iu);
+
+  const scanner = readFileSync(new URL("../../app/scanner/index.jsx", import.meta.url), "utf8");
+  // The pop-up only ever shows the "free" note; the limit is explained from
+  // the "Take pictures" handler, not when the pop-up opens.
+  assert.match(scanner, /productAddition\.kind === PRODUCT_ADDITION_KINDS\.FREE \? \(/u);
+  const handler = scanner.slice(
+    scanner.indexOf("const handleTakePictures = () => {"),
+    scanner.indexOf("const handleManualBarcodeSubmit")
+  );
+  assert.match(handler, /if \(additionLimitReached\) \{\s*Alert\.alert\("Monthly limit for adding products", productAddition\.message/u);
+  assert.doesNotMatch(scanner, /label="See SUPPRO Premium"/u);
+  // Nothing else in the app reads the server's addition allowance.
+  for (const path of [
+    "features/subscriptions/components/PremiumSettingsCard.jsx",
+    "app/(modals)/modal/settings.jsx",
+    "app/scanner/photo-rescue.jsx",
+  ]) {
+    assert.doesNotMatch(readFileSync(new URL(`../../${path}`, import.meta.url), "utf8"), /recoveries/u, path);
+  }
+  // The three-scans counter is unchanged.
+  assert.equal(formatScanAllowanceLabel({ status: "available", remaining: 2, limit: 3 }) !== "", true);
 });

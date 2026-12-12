@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { AppButton, PrimaryCard, StatusPill } from "@/components/common/ui";
+import { SUBSCRIPTION_STATUS_VIEWS } from "@/features/subscriptions/accessPolicy";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
 import {
   formatAllowanceResetDate,
@@ -66,24 +67,34 @@ function getOfferPriceLine(yearlyPackage) {
 
 // The Premium section at the top of Settings, reachable without first hitting
 // a locked feature. Free and expired members can upgrade or restore;
-// subscribers see their status and can manage or restore. While RevenueCat is
-// still answering, the card says so rather than treating anyone as free.
+// subscribers see their status and can manage or restore. The status comes
+// from resolveSubscriptionStatusView: an account checked by either RevenueCat
+// on the device or the server is shown as Premium or Free; the warning only
+// appears when neither check has succeeded.
 export function PremiumSettingsCard() {
   const {
     accountAccess,
-    configurationError,
-    hasActiveAccess,
-    isResolved,
     openManageSubscription,
     openSubscriptionPaywall,
     premiumEntitlement,
     refreshAccountAccess,
-    refreshState,
     restorePurchases,
+    retrySubscriptionStatus,
     scanAccess,
+    subscriptionStatusView,
     yearlyPackage,
   } = useSubscriptionAccess();
   const [busy, setBusy] = useState("");
+
+  const handleRetry = async () => {
+    if (busy) return;
+    setBusy("retry");
+    try {
+      await retrySubscriptionStatus();
+    } finally {
+      setBusy("");
+    }
+  };
 
   const handleRestore = async () => {
     if (busy) return;
@@ -138,7 +149,7 @@ export function PremiumSettingsCard() {
     />
   );
 
-  if (!isResolved) {
+  if (subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.CHECKING) {
     return (
       <PrimaryCard style={styles.card}>
         <Text style={styles.title}>SUPPRO Premium</Text>
@@ -150,7 +161,7 @@ export function PremiumSettingsCard() {
     );
   }
 
-  if (hasActiveAccess) {
+  if (subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.PREMIUM) {
     return (
       <PrimaryCard style={styles.card}>
         <View style={styles.titleRow}>
@@ -170,7 +181,7 @@ export function PremiumSettingsCard() {
     );
   }
 
-  if (configurationError) {
+  if (subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.UNAVAILABLE) {
     return (
       <PrimaryCard style={styles.card}>
         <Text style={styles.title}>SUPPRO Premium</Text>
@@ -179,11 +190,10 @@ export function PremiumSettingsCard() {
           subscribe, your access hasn&apos;t changed.
         </Text>
         <AppButton
-          label="Try again"
+          label={busy === "retry" ? "Checking…" : "Try again"}
           variant="primary"
-          onPress={() =>
-            refreshState({ silent: false, invalidateCustomerInfo: true }).catch(() => null)
-          }
+          disabled={Boolean(busy)}
+          onPress={handleRetry}
           style={styles.button}
         />
         {restoreButton}

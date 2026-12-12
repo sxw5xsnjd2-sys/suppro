@@ -16,6 +16,7 @@ import {
   createScanOperationId,
   lookupBarcodeProviders,
   releaseBarcodeScan,
+  requestScanRecovery,
 } from "@src/data/scanBarcodeApi";
 import { fetchIngredientMatchCatalog } from "@src/data/getIngredientMatchCatalog";
 import {
@@ -270,6 +271,9 @@ function createInitialState() {
     // The monthly-allowance operation for this scan (see scanBarcodeApi.js).
     // Photo rescue of the same product continues it.
     scanOperationId: null,
+    // The server's answer on adding a product this scan didn't find:
+    // { status, recoveries } from requestScanRecovery, or null until known.
+    recovery: null,
     latencyTraceId: null,
     barcode: "",
     barcodeType: null,
@@ -845,6 +849,19 @@ export const useScannerStore = create((set, get) => ({
     if (previousScanOperationId) {
       releaseBarcodeScan(previousScanOperationId);
     }
+    // Asks the server whether adding this product with photos is free, and
+    // keeps its answer (including the monthly limit) for the screens.
+    const trackScanRecovery = () =>
+      requestScanRecovery({
+        operationId: scanOperationId,
+        barcode: nextBarcode,
+        barcodeType: nextBarcodeType,
+      }).then((recovery) => {
+        if (recovery && get().scanOperationId === scanOperationId) {
+          set(() => ({ recovery }));
+        }
+        return recovery;
+      });
     const latencyTrace = createLatencyTrace({
       traceId:
         trimString(options?.latencyTraceId) ||
@@ -922,6 +939,7 @@ export const useScannerStore = create((set, get) => ({
       scanSessionId: nextScanSessionId,
       scanRequestId,
       scanOperationId,
+      recovery: null,
       latencyTraceId: latencyTrace.traceId,
       barcode: nextBarcode,
       barcodeType: nextBarcodeType,
@@ -1332,6 +1350,9 @@ export const useScannerStore = create((set, get) => ({
       );
 
       if (!product.ingredientsText || ingredients.length === 0) {
+        // The label can be added with photos; the server decides whether
+        // that's a free recovery.
+        trackScanRecovery();
         set(() => ({
           status: "no_ingredients",
           error: buildPartialProductDetailFailure(),
@@ -1497,10 +1518,14 @@ export const useScannerStore = create((set, get) => ({
       return get();
     } catch (error) {
       const normalized = normalizeBarcodeScanFailure(error);
-      // A product that wasn't found can still be rescued with photos as the
-      // same scan, so its held scan is kept; other failures return it now.
+      // A product that wasn't found can be added with photos as the same
+      // scan, so its held scan is kept and the server is asked to make that
+      // free (a genuine miss doesn't cost a scan). Other failures return it
+      // now.
       if (normalized.status !== "not_found") {
         releaseBarcodeScan(scanOperationId);
+      } else {
+        trackScanRecovery();
       }
 
       set(() => ({
@@ -1599,6 +1624,38 @@ export const useScannerStore = create((set, get) => ({
     // scan) is a new photo scan; retries of it reuse the same operation.
     const scanOperationId =
       currentState.scanOperationId || createScanOperationId();
+    // Adding a product the barcode scan didn't find: make sure the server has
+    // had the chance to grant the free recovery before the photos are sent,
+    // so it isn't charged as a second scan.
+    if (
+      currentState.scanOperationId &&
+      (currentState.status === "not_found" ||
+        currentState.status === "no_ingredients")
+    ) {
+      const recovery = await requestScanRecovery({
+        operationId: currentState.scanOperationId,
+        barcode: currentState.barcode,
+        barcodeType: currentState.barcodeType,
+      });
+      // This month's free additions are used up. The server released the
+      // scan uncharged and won't accept photos for it, so nothing is sent:
+      // the addition is never quietly turned into a charged scan.
+      if (recovery?.status === "recovery_limit") {
+        const error = createScannerFailure({
+          category: SCANNER_FAILURE_CATEGORIES.backendValidationFailure,
+          code: "scan_recovery_limit",
+          message:
+            "You've reached this month's limit for adding products SUPPRO couldn't find. This scan didn't use one of your free scans.",
+        });
+        set(() => ({
+          recovery,
+          photoRescueStatus: "error",
+          photoRescueError: normalizePhotoRescueFailure(error),
+        }));
+        finishStoreProcessing({ success: false, error });
+        throw error;
+      }
+    }
 
     set(() => ({
       scanOperationId,

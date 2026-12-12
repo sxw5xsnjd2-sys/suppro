@@ -214,7 +214,8 @@ test("My Stack no longer shows update timestamps and describes the Stack as shar
   const stack = source("app/me/stack.jsx");
   assert.doesNotMatch(stack, /stackUpdatedAt|Last updated|toLocaleString/u);
   assert.match(stack, /Shared supplement information/u);
-  assert.match(stack, /withCommunityTermsAcceptance\(profile, patch\)/u);
+  assert.match(stack, /getPublishStackPatch\(profile, \{ makeProfilePublic \}\)/u);
+  assert.match(source("features/stacks/stackPolicy.js"), /withCommunityTermsAcceptance\(profile, patch\)/u);
 });
 
 test("the supplement Search tab is unchanged", () => {

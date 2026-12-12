@@ -63,10 +63,14 @@ return {
   ONBOARDING_INTRO_COMPLETED_STORAGE_KEY,
   QUESTIONNAIRE_STORAGE_KEY,
   SIGNUP_COMPLETED_STORAGE_KEY,
+  getAccountOnboardingStorageKeys,
   getMissingProfileFields,
   getOnboardingGateState,
+  markNewAccountSetupPending,
   markOnboardingAppleHealthOffered,
   markOnboardingIntroComplete,
+  markOnboardingNotificationsOffered,
+  markOnboardingPremiumComplete,
   normalizeProfileAge,
   resolveLoggedOutOnboardingGateState,
   resolveSignedInOnboardingGateState,
@@ -121,7 +125,7 @@ test("a fresh install starts with the short introduction", async () => {
   assert.equal(await onboarding.getOnboardingGateState(), "needs_intro");
 });
 
-test("after the introduction the next step is creating an account, with no purchase step", async () => {
+test("after the introduction comes the optional Premium offer, then creating an account", async () => {
   const asyncStorage = createAsyncStorage();
   const onboarding = loadOnboardingModule({ asyncStorage });
   await onboarding.markOnboardingIntroComplete();
@@ -129,15 +133,19 @@ test("after the introduction the next step is creating an account, with no purch
   const stored = JSON.parse(asyncStorage.data.get(onboarding.ONBOARDING_INTRO_COMPLETED_STORAGE_KEY));
   assert.equal(stored.educationalNoticeAccepted, true);
   assert.equal(stored.version, 2);
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_paywall");
+
+  // Closing the paywall (or buying) records it as seen; sign-up is next.
+  await onboarding.markOnboardingPremiumComplete();
   assert.equal(await onboarding.getOnboardingGateState(), "needs_signup");
 });
 
-test("a device part-way through the former questionnaire flow goes straight to sign-up", async () => {
+test("a device part-way through the former questionnaire flow sees the offer, then sign-up", async () => {
   const asyncStorage = createAsyncStorage({
     "suppro.onboarding.questionnaire.v1": JSON.stringify({ completedAt: "2026-10-01T00:00:00.000Z" }),
   });
   const onboarding = loadOnboardingModule({ asyncStorage });
-  assert.equal(await onboarding.getOnboardingGateState(), "needs_signup");
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_paywall");
 });
 
 test("returning signed-out devices go to log in, never back through the introduction", async () => {
@@ -184,46 +192,88 @@ test("an existing member who only lacks a username is asked for just that", () =
   );
 });
 
-test("iOS offers Apple Health once per account, then opens the free app", async () => {
-  const asyncStorage = createAsyncStorage();
+const NEW_ACCOUNT_SETUP_KEY = `suppro.onboarding.newAccountSetup.v1:account:${USER_ID}`;
+const IOS_STEPS = { requiresAppleHealthStep: true, requiresNotificationsStep: true };
+
+test("a new iOS account is offered Apple Health, then reminders, once each, then the free app", async () => {
+  const asyncStorage = createAsyncStorage({ [NEW_ACCOUNT_SETUP_KEY]: "pending" });
   const onboarding = loadOnboardingModule({
     asyncStorage,
     session: REAL_SESSION,
     accountSetupCompletion: COMPLETED_ACCOUNT,
   });
-  assert.equal(
-    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true }),
-    "needs_apple_health"
-  );
+  assert.equal(await onboarding.getOnboardingGateState(IOS_STEPS), "needs_apple_health");
   await onboarding.markOnboardingAppleHealthOffered(USER_ID);
+  assert.equal(await onboarding.getOnboardingGateState(IOS_STEPS), "needs_notifications");
+  await onboarding.markOnboardingNotificationsOffered(USER_ID);
+  assert.equal(await onboarding.getOnboardingGateState(IOS_STEPS), "complete");
+  // Setup is finished: nothing is left pending for this account.
+  assert.equal(asyncStorage.data.has(NEW_ACCOUNT_SETUP_KEY), false);
+  assert.equal(await onboarding.getOnboardingGateState(IOS_STEPS), "complete");
+});
+
+test("Android never shows the Apple Health step but still offers reminders", async () => {
+  const onboarding = loadOnboardingModule({
+    asyncStorage: createAsyncStorage({ [NEW_ACCOUNT_SETUP_KEY]: "pending" }),
+    session: REAL_SESSION,
+    accountSetupCompletion: COMPLETED_ACCOUNT,
+  });
   assert.equal(
-    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true }),
-    "complete"
+    await onboarding.getOnboardingGateState({
+      requiresAppleHealthStep: false,
+      requiresNotificationsStep: true,
+    }),
+    "needs_notifications"
   );
 });
 
-test("Android never shows the Apple Health step", async () => {
+test("a deleted account's device-wide Apple Health flag doesn't skip a recreated account's step", async () => {
+  // The cause of Apple Health going missing: the old step set a device-wide
+  // flag, and the gate treated it as "already offered" for every account.
+  const onboarding = loadOnboardingModule({
+    asyncStorage: createAsyncStorage({
+      "suppro.onboarding.appleHealthCompleted.v1": "true",
+      "suppro.onboarding.appleHealthOffered.v2:account:deleted-user": "true",
+      "suppro.onboarding.notificationsOffered.v1:account:deleted-user": "true",
+      [NEW_ACCOUNT_SETUP_KEY]: "pending",
+    }),
+    session: REAL_SESSION,
+    accountSetupCompletion: COMPLETED_ACCOUNT,
+  });
+  assert.equal(await onboarding.getOnboardingGateState(IOS_STEPS), "needs_apple_health");
+});
+
+test("returning members who log in never repeat the optional steps", async () => {
   const onboarding = loadOnboardingModule({
     asyncStorage: createAsyncStorage(),
     session: REAL_SESSION,
     accountSetupCompletion: COMPLETED_ACCOUNT,
   });
-  assert.equal(
-    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: false }),
-    "complete"
-  );
+  assert.equal(await onboarding.getOnboardingGateState(IOS_STEPS), "complete");
 });
 
-test("members who already finished the old onboarding on this device aren't asked about Apple Health again", async () => {
-  const onboarding = loadOnboardingModule({
-    asyncStorage: createAsyncStorage({ "suppro.onboarding.appleHealthCompleted.v1": "true" }),
-    session: REAL_SESSION,
-    accountSetupCompletion: COMPLETED_ACCOUNT,
-  });
-  assert.equal(
-    await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true }),
-    "complete"
-  );
+test("creating an account marks it for setup, unless it had already finished setup", async () => {
+  const fresh = createAsyncStorage();
+  await loadOnboardingModule({ asyncStorage: fresh, accountSetupCompletion: null })
+    .markNewAccountSetupPending(USER_ID);
+  assert.equal(fresh.data.get(NEW_ACCOUNT_SETUP_KEY), "pending");
+
+  // "Continue with Apple" in create mode can sign in an existing account.
+  const existing = createAsyncStorage();
+  await loadOnboardingModule({ asyncStorage: existing, accountSetupCompletion: COMPLETED_ACCOUNT })
+    .markNewAccountSetupPending(USER_ID);
+  assert.equal(existing.data.has(NEW_ACCOUNT_SETUP_KEY), false);
+});
+
+test("a deleted account's own markers can all be removed", () => {
+  const onboarding = loadOnboardingModule({ asyncStorage: createAsyncStorage() });
+  assert.deepEqual(onboarding.getAccountOnboardingStorageKeys(USER_ID), [
+    `suppro.onboarding.appleHealthOffered.v2:account:${USER_ID}`,
+    `suppro.onboarding.notificationsOffered.v1:account:${USER_ID}`,
+    NEW_ACCOUNT_SETUP_KEY,
+    `suppro.onboarding.appleHealthConnectRequested.v1:account:${USER_ID}`,
+  ]);
+  assert.deepEqual(onboarding.getAccountOnboardingStorageKeys(""), []);
 });
 
 test("a profile that can't be checked doesn't lock the member out", async () => {
@@ -267,30 +317,78 @@ test("first-run onboarding is the slides and notice; the long questionnaire is r
   );
   assert.match(questionnaire, /if \(mode === "first_run"\) return SHORT_INTRO_STEP_KEYS;/u);
   assert.match(questionnaire, /await markOnboardingIntroComplete\(\);/u);
-  assert.doesNotMatch(questionnaire, /step=paywall|step=rating|referral-source/u);
+  // The slides lead to the dismissible Premium offer, which leads to sign-up.
+  assert.match(questionnaire, /"\/onboarding\?mode=first_run&step=paywall&origin=onboarding"/u);
+  assert.match(questionnaire, /router\.replace\(ONBOARDING_PAYWALL_HREF\)/u);
+  assert.doesNotMatch(questionnaire, /step=rating|referral-source/u);
 });
 
 test("onboarding routes have no rating, referral, book-offer or purchase steps", () => {
   const onboardingRoute = source("app/onboarding.jsx");
   assert.doesNotMatch(onboardingRoute, /OnboardingRatingScreen|OnboardingReferralSourceScreen|OnboardingBookOfferScreen/u);
-  assert.match(onboardingRoute, /if \(stepParam === "paywall" && originParam === "app"\)/u);
+  assert.match(
+    onboardingRoute,
+    /stepParam === "paywall" &&\s*\(originParam === "app" \|\| originParam === "onboarding"\)/u
+  );
   assert.match(onboardingRoute, /if \(stepParam === "apple-health" && IS_APPLE_HEALTH_SUPPORTED_PLATFORM\)/u);
+  assert.match(onboardingRoute, /if \(stepParam === "notifications" && IS_SUPPLEMENT_REMINDERS_SUPPORTED\)/u);
   assert.match(onboardingRoute, /<Redirect href="\/" \/>/u);
 
   const layout = source("app/_layout.jsx");
-  assert.doesNotMatch(layout, /needs_paywall|needs_rating|needs_referral_source|needs_questions/u);
+  assert.doesNotMatch(layout, /needs_rating|needs_referral_source|needs_questions/u);
   assert.match(layout, /\[ONBOARDING_GATE_STATES\.NEEDS_PROFILE\]:\s*"\/onboarding\?mode=first_run&step=profile"/u);
+  assert.match(
+    layout,
+    /\[ONBOARDING_GATE_STATES\.NEEDS_PAYWALL\]:\s*"\/onboarding\?mode=first_run&step=paywall&origin=onboarding"/u
+  );
+  assert.match(
+    layout,
+    /\[ONBOARDING_GATE_STATES\.NEEDS_NOTIFICATIONS\]:\s*"\/onboarding\?mode=first_run&step=notifications"/u
+  );
 
   const login = source("app/login.jsx");
   assert.doesNotMatch(login, /step=paywall|referral-source|hasCompletedOnboardingPremium/u);
 });
 
-test("the Apple Health step can be skipped and finishes onboarding either way", () => {
+test("the Apple Health step can be skipped, respects an earlier OS answer and hands over to the gate", () => {
   const appleHealth = source("src/features/onboarding/OnboardingAppleHealthScreen.jsx");
   assert.match(appleHealth, /accessibilityLabel="Not now"/u);
   assert.match(appleHealth, /markOnboardingAppleHealthOffered\(/u);
-  assert.match(appleHealth, /router\.replace\("\/"\)/u);
+  assert.match(appleHealth, /getAppleHealthPermissionRequestState\(\)/u);
+  assert.match(appleHealth, /syncAppleHealthAfterAuthentication\(\)/u);
+  // The gate picks the next step (reminders or home); no device-wide flags.
+  assert.doesNotMatch(appleHealth, /router\.replace|markOnboardingAppleHealthComplete/u);
   assert.doesNotMatch(appleHealth, /markOnboardingPremiumComplete|SIGNUP_COMPLETED/u);
+});
+
+test("the reminders step is optional and shares the one automatic notification prompt", () => {
+  const notifications = source("src/features/onboarding/OnboardingNotificationsScreen.jsx");
+  assert.match(notifications, /accessibilityLabel="Not now"/u);
+  assert.match(notifications, /requestSupplementReminderPermission\(\)/u);
+  assert.match(notifications, /markSupplementReminderPromptHandled\(\)/u);
+  assert.match(notifications, /Linking\.openSettings\(\)/u);
+  assert.match(notifications, /markOnboardingNotificationsOffered\(/u);
+  // The per-account reminder preference isn't changed here.
+  assert.doesNotMatch(notifications, /setSupplementRemindersEnabled/u);
+});
+
+test("the onboarding paywall can be closed, and closing it continues to Create account", () => {
+  const paywall = source("src/features/onboarding/OnboardingPaywallScreen.jsx");
+  // SUPPRO draws its own X (dashboard-designed paywalls ignore
+  // displayCloseButton), on the paywall and while it loads or fails.
+  assert.match(paywall, /displayCloseButton: false/u);
+  assert.match(paywall, /accessibilityLabel="Close"/u);
+  assert.match(paywall, /<Ionicons name="close"/u);
+  assert.equal(
+    (paywall.match(/<OnboardingOfferCloseButton\s+onPress=\{\(\) => continueToAccount\(\)\}/gu) ?? []).length,
+    2
+  );
+  // Hidden mid-purchase so a payment can't be abandoned half way.
+  assert.match(paywall, /disabled=\{isTransactionInProgress\}/u);
+  assert.match(paywall, /onPurchaseStarted=\{\(\) => setIsTransactionInProgress\(true\)\}/u);
+  assert.match(paywall, /onDismiss=\{isOnboardingOffer \? \(\) => continueToAccount\(\) : undefined\}/u);
+  assert.match(paywall, /Continue without Premium/u);
+  assert.match(paywall, /"\/login\?mode=create"/u);
 });
 
 test("the profile step saves the profile before claiming a username, and the photo is optional", () => {

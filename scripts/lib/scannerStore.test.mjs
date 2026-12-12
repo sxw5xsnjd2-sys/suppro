@@ -75,6 +75,7 @@ function loadScannerStoreModule(overrides = {}) {
     "createScanOperationId",
     "lookupBarcodeProviders",
     "releaseBarcodeScan",
+    "requestScanRecovery",
     "isScanQuotaExceededFailure",
     `${transformed}
 return { useScannerStore };`
@@ -214,6 +215,7 @@ return { useScannerStore };`
     overrides.createScanOperationId ?? (() => "00000000-0000-4000-8000-000000000001"),
     overrides.lookupBarcodeProviders ?? createProviderCascade(overrides),
     overrides.releaseBarcodeScan ?? (async () => null),
+    overrides.requestScanRecovery ?? (async () => "recovery"),
     overrides.isScanQuotaExceededFailure ??
       ((error) => error?.code === "scan_quota_exceeded")
   );
@@ -2209,4 +2211,65 @@ test("starting a new scan returns the previous scan's held allowance", async () 
   useScannerStore.getState().resetScan();
   assert.deepEqual(released, [ids[0], ids[1]]);
   assert.equal(useScannerStore.getState().scanOperationId, null);
+});
+
+/* ---------- The monthly limit for adding products ---------- */
+const LIMIT_REACHED = {
+  status: "recovery_limit",
+  recoveries: { limit: 10, used: 10, remaining: 0, resetsAt: "2027-01-01T00:00:00+00:00" },
+};
+
+test("a not-found scan keeps the server's answer on adding the product", async () => {
+  const released = [];
+  const asked = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    createScanOperationId: () => "77777777-7777-4777-8777-777777777777",
+    requestScanRecovery: async (args) => {
+      asked.push(args.operationId);
+      return LIMIT_REACHED;
+    },
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const state = useScannerStore.getState();
+  assert.equal(state.status, "not_found");
+  assert.deepEqual(asked, ["77777777-7777-4777-8777-777777777777"]);
+  assert.deepEqual(state.recovery, LIMIT_REACHED);
+  // The app doesn't touch the allowance: the server already released the scan.
+  assert.deepEqual(released, []);
+});
+
+test("at the monthly limit the photo addition is refused before any photos are sent", async () => {
+  let photoCalls = 0;
+  const { useScannerStore } = loadScannerStoreModule({
+    requestScanRecovery: async () => LIMIT_REACHED,
+    scanSupplementPhotos: async () => {
+      photoCalls += 1;
+      return {};
+    },
+  });
+  useScannerStore.setState({
+    status: "not_found",
+    scanSessionId: 4,
+    scanOperationId: "88888888-8888-4888-8888-888888888888",
+    barcode: "0123456789012",
+    barcodeType: "ean13",
+    product: null,
+  });
+
+  await assert.rejects(
+    useScannerStore.getState().enhanceScanWithPhotos({
+      scanSessionId: 4,
+      ingredientsPhoto: "data:image/png;base64,abcd",
+      productPhoto: "data:image/png;base64,efgh",
+    }),
+    (error) => error?.code === "scan_recovery_limit"
+  );
+  assert.equal(photoCalls, 0, "no photo scan is started, so none can be charged");
+  const state = useScannerStore.getState();
+  assert.equal(state.photoRescueStatus, "error");
+  assert.match(state.photoRescueError?.message ?? "", /didn't use one of your free scans/u);
+  assert.deepEqual(state.recovery, LIMIT_REACHED);
 });

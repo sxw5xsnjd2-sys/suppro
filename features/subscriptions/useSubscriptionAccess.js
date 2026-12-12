@@ -1,10 +1,19 @@
 import { useCallback, useMemo } from "react";
 import { router, useGlobalSearchParams, usePathname, useSegments } from "expo-router";
+import {
+  countTapTimingEvent,
+  finishTapTiming,
+  hasRecentTapTiming,
+  markTapTiming,
+  startTapTiming,
+  TAP_TIMING_BEFORE_FIX,
+} from "@src/lib/tapTiming";
 import { useRevenueCat } from "./RevenueCatProvider";
 import {
-  getSubscriptionRouteAccessPolicy,
   resolveBackNavigationAction,
   resolveRevenueCatAccessState,
+  resolveSubscriptionStatusView,
+  SUBSCRIPTION_STATUS_VIEWS,
 } from "./accessPolicy";
 import { useAccountAccessStore } from "./accountAccessStore";
 import {
@@ -12,41 +21,54 @@ import {
   METERED_FEATURES,
   resolveMeteredAccess,
 } from "./featureAccess";
+import { createPremiumTapGate } from "./premiumTapGate";
 
 // Fallback when the native paywall UI isn't available (e.g. Expo Go).
 export const SUBSCRIPTION_PAYWALL_HREF =
   "/onboarding?mode=first_run&step=paywall&origin=app";
 
-// One paywall at a time across every screen and repeated taps.
-let paywallInFlight = null;
+// Premium taps across every screen: one paywall at a time, and one tap
+// remembered while the status loads (see premiumTapGate.js). The root
+// layout's PremiumTapGateHost keeps it current and shows its feedback.
+export const premiumTapGate = createPremiumTapGate();
+
+// Set by the fallback paywall route (origin=app) while it is showing, so it
+// isn't opened again on top of itself. It is read when a paywall is
+// requested instead of through route hooks: those re-render every screen
+// using this hook on every navigation, which delayed each tap.
+let subscriptionPaywallRouteActive = false;
+
+export function setSubscriptionPaywallRouteActive(active) {
+  subscriptionPaywallRouteActive = Boolean(active);
+}
+
+// Temporary (see TAP_TIMING_BEFORE_FIX): subscribes to the route as before
+// the fix, for timing comparisons only.
+const useRouteSubscriptionBeforeFix = TAP_TIMING_BEFORE_FIX
+  ? () => {
+      useSegments();
+      usePathname();
+      useGlobalSearchParams();
+    }
+  : () => {};
 
 export function useSubscriptionAccess() {
-  const segments = useSegments();
-  const pathname = usePathname();
-  const params = useGlobalSearchParams();
+  useRouteSubscriptionBeforeFix();
+  countTapTimingEvent("subscriptionAccessRenders");
   const revenueCat = useRevenueCat();
   const accountAccess = useAccountAccessStore((state) => state.access);
   const accountAccessStatus = useAccountAccessStore((state) => state.status);
+  const accessAccountId = useAccountAccessStore((state) => state.accountId);
   const refreshAccountAccess = useAccountAccessStore((state) => state.refresh);
-  const stepParam = Array.isArray(params.step) ? params.step[0] : params.step;
-  const originParam = Array.isArray(params.origin)
-    ? params.origin[0]
-    : params.origin;
-  const isSubscriptionPaywallRoute =
-    pathname === "/onboarding" && stepParam === "paywall" && originParam === "app";
 
-  const routeAccessPolicy = useMemo(
-    () => getSubscriptionRouteAccessPolicy(segments),
-    [segments]
-  );
-
-  const accessState = useMemo(
+  const clientAccessState = useMemo(
     () =>
       resolveRevenueCatAccessState({
         isReady: revenueCat.isReady,
         isLoading: revenueCat.isLoading,
         isIdentitySyncing: revenueCat.isIdentitySyncing,
         configurationError: revenueCat.configurationError,
+        statusCheckError: revenueCat.statusCheckError,
         premiumActive: revenueCat.premiumActive,
       }),
     [
@@ -55,8 +77,40 @@ export function useSubscriptionAccess() {
       revenueCat.isLoading,
       revenueCat.isReady,
       revenueCat.premiumActive,
+      revenueCat.statusCheckError,
     ]
   );
+
+  // The server's answer (RevenueCat REST, checked with the secret key) also
+  // counts, so a device-side SDK failure doesn't hide verified access. The
+  // store only holds what account-access returned for this account.
+  // RevenueCat on the device only speaks for this account once it has
+  // switched to it; until then its "no entitlement" says nothing about the
+  // account.
+  const clientSpeaksForAccount =
+    !accessAccountId || revenueCat.appUserId === accessAccountId;
+  const subscriptionStatusView = useMemo(
+    () =>
+      resolveSubscriptionStatusView({
+        client: {
+          ...clientAccessState,
+          isResolved: clientAccessState.isResolved && clientSpeaksForAccount,
+        },
+        server: { status: accountAccessStatus, access: accountAccess },
+      }),
+    [accountAccess, accountAccessStatus, clientAccessState, clientSpeaksForAccount]
+  );
+  const accessState = useMemo(() => {
+    const serverChecked = accountAccessStatus === "ready" && Boolean(accountAccess);
+    const serverPremium = serverChecked && accountAccess.tier === "premium";
+    return {
+      ...clientAccessState,
+      hasActiveAccess: clientAccessState.hasActiveAccess || serverPremium,
+      isResolved: clientAccessState.isResolved || serverChecked,
+      shouldBlockPremiumAction: !(clientAccessState.hasActiveAccess || serverPremium),
+      needsPaywall: !(clientAccessState.hasActiveAccess || serverPremium),
+    };
+  }, [accountAccess, accountAccessStatus, clientAccessState]);
 
   const {
     customerInfo,
@@ -64,27 +118,44 @@ export function useSubscriptionAccess() {
     entitlementId,
     lapsedOffering,
     presentPremiumPaywall,
+    refreshState,
     uiAvailable,
   } = revenueCat;
 
+  // "Try again" for a genuine failure: re-asks both RevenueCat on the device
+  // and the server, which re-checks RevenueCat instead of using its cache.
+  const retrySubscriptionStatus = useCallback(
+    () =>
+      Promise.all([
+        refreshState({ silent: false, invalidateCustomerInfo: true }).catch(() => null),
+        refreshAccountAccess({ force: true, refreshEntitlement: true }),
+      ]),
+    [refreshAccountAccess, refreshState]
+  );
+
   // Presents the existing RevenueCat paywall over the current screen and
-  // resolves to true once Premium is active. Former subscribers see the
-  // lapsed offering, as before; everyone else sees the current offering.
-  // Cancelling simply returns to the screen underneath. With replace, the
-  // caller is a screen that can't be used without Premium, so a dismissal
-  // leaves that screen.
-  const openSubscriptionPaywall = useCallback(
-    ({ replace = false } = {}) => {
-      if (isSubscriptionPaywallRoute) {
-        return Promise.resolve(false);
-      }
-      if (paywallInFlight) {
-        return paywallInFlight;
+  // resolves to true once a purchase or restore is verified. Former
+  // subscribers see the lapsed offering, as before; everyone else sees the
+  // current offering. Cancelling simply returns to the screen underneath.
+  // With replace, the caller is a screen that can't be used without Premium,
+  // so a dismissal leaves that screen.
+  //
+  // It opens at once from the status already held: the device's RevenueCat
+  // customer info (kept current by its listener) and the server's
+  // account-access answer, which decided the member isn't Premium. Members
+  // whose subscription isn't on this account yet use Restore on the paywall.
+  // Re-checking purchases with RevenueCat first took several seconds.
+  const presentSubscriptionPaywall = useCallback(
+    async ({ replace = false } = {}) => {
+      if (subscriptionPaywallRouteActive) {
+        finishTapTiming("paywall already showing");
+        return false;
       }
 
       if (!uiAvailable) {
+        markTapTiming("paywall route requested");
         router.push(SUBSCRIPTION_PAYWALL_HREF);
-        return Promise.resolve(false);
+        return false;
       }
 
       const hadEntitlementBefore = Boolean(
@@ -94,42 +165,36 @@ export function useSubscriptionAccess() {
         ? lapsedOffering ?? currentOffering
         : currentOffering ?? lapsedOffering;
 
-      paywallInFlight = (async () => {
-        let unlocked = false;
-        try {
-          unlocked = await presentPremiumPaywall({
-            ifNeeded: false,
-            offering,
-            checkExistingSubscription: true,
-            restoreExistingSubscription: false,
-          });
-        } catch {
-          unlocked = false;
-        }
+      let unlocked = false;
+      try {
+        unlocked = await presentPremiumPaywall({
+          ifNeeded: false,
+          offering,
+          checkExistingSubscription: TAP_TIMING_BEFORE_FIX,
+          refreshBeforePresenting: TAP_TIMING_BEFORE_FIX,
+          restoreExistingSubscription: false,
+        });
+      } catch {
+        unlocked = false;
+      }
 
-        if (unlocked) {
-          // The server re-checks RevenueCat so Premium-only data unlocks now.
-          await refreshAccountAccess({ force: true, refreshEntitlement: true });
-        } else if (replace) {
-          const action = resolveBackNavigationAction({
-            canGoBack: router.canGoBack(),
-            fallbackHref: "/",
-          });
-          if (action.type === "back") router.back();
-          else router.replace(action.href);
-        }
-        return unlocked;
-      })().finally(() => {
-        paywallInFlight = null;
-      });
-
-      return paywallInFlight;
+      if (unlocked) {
+        // The server re-checks RevenueCat so Premium-only data unlocks now.
+        await refreshAccountAccess({ force: true, refreshEntitlement: true });
+      } else if (replace) {
+        const action = resolveBackNavigationAction({
+          canGoBack: router.canGoBack(),
+          fallbackHref: "/",
+        });
+        if (action.type === "back") router.back();
+        else router.replace(action.href);
+      }
+      return unlocked;
     },
     [
       currentOffering,
       customerInfo,
       entitlementId,
-      isSubscriptionPaywallRoute,
       lapsedOffering,
       presentPremiumPaywall,
       refreshAccountAccess,
@@ -137,26 +202,61 @@ export function useSubscriptionAccess() {
     ]
   );
 
-  // Free actions always pass. Premium actions pass with an active
-  // entitlement; otherwise the paywall opens (once access has resolved).
-  const requireSubscriptionAccess = useCallback(
-    (actionName, { replace = false } = {}) => {
-      if (isFreeAction(actionName) || accessState.hasActiveAccess) {
-        return true;
-      }
-
-      if (!accessState.isResolved) {
-        return false;
-      }
-
-      openSubscriptionPaywall({ replace });
-      return false;
+  // Opens the paywall now (an upsell button, or a Premium-only screen with
+  // replace). Taps while one is open share it. onAccess runs once after a
+  // verified purchase or restore.
+  const openSubscriptionPaywall = useCallback(
+    ({ replace = false, onAccess } = {}) => {
+      if (!hasRecentTapTiming()) startTapTiming("premium:paywall");
+      if (premiumTapGate.isPaywallOpen()) finishTapTiming("paywall already open");
+      return premiumTapGate.openPaywall({
+        replace,
+        onAccess,
+        present: presentSubscriptionPaywall,
+      });
     },
-    [
-      accessState.hasActiveAccess,
-      accessState.isResolved,
-      openSubscriptionPaywall,
-    ]
+    [presentSubscriptionPaywall]
+  );
+
+  // Free actions always pass. Premium actions pass once Premium is known;
+  // Free members get the paywall. While the status is loading the tap is
+  // remembered and acted on when it arrives. onAccess is the action to run
+  // later: after that, or after a verified purchase or restore.
+  const requireSubscriptionAccess = useCallback(
+    (actionName, { replace = false, onAccess } = {}) => {
+      if (isFreeAction(actionName)) return true;
+      if (subscriptionStatusView !== SUBSCRIPTION_STATUS_VIEWS.PREMIUM) {
+        startTapTiming(`premium:${actionName}`);
+      }
+      const allowed = premiumTapGate.request({
+        actionName,
+        onAccess,
+        replace,
+        statusView: subscriptionStatusView,
+        present: presentSubscriptionPaywall,
+      });
+      if (
+        subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.CHECKING ||
+        subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.UNAVAILABLE
+      ) {
+        markTapTiming("waiting for subscription status", {
+          status: subscriptionStatusView,
+        });
+      }
+      return allowed;
+    },
+    [presentSubscriptionPaywall, subscriptionStatusView]
+  );
+
+  // runWithSubscriptionAccess("ai_chat", openChat): runs it now, or once the
+  // status arrives as Premium, or after a verified purchase or restore.
+  const runWithSubscriptionAccess = useCallback(
+    (actionName, action, { replace = false } = {}) => {
+      if (requireSubscriptionAccess(actionName, { replace, onAccess: action })) {
+        action();
+      }
+    },
+    [requireSubscriptionAccess]
   );
 
   const scanAccess = useMemo(
@@ -195,16 +295,19 @@ export function useSubscriptionAccess() {
   return {
     ...revenueCat,
     ...accessState,
-    routeAccessPolicy,
     accountAccess,
     accountAccessStatus,
     refreshAccountAccess,
+    retrySubscriptionStatus,
+    subscriptionStatusView,
     scanAccess,
     stackViewAccess,
     canViewDetailedEvidence: accessState.hasActiveAccess,
     canViewRankings: accessState.hasActiveAccess,
     openSubscriptionPaywall,
+    presentSubscriptionPaywall,
     requireSubscriptionAccess,
+    runWithSubscriptionAccess,
     requireMeteredAccess,
     guardPremiumAction: requireSubscriptionAccess,
   };

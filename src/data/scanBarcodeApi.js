@@ -80,6 +80,7 @@ export async function lookupBarcodeProviders({
     barcodeType,
     purpose,
   });
+  noteScanRecovery(operationId, data?.recovery, data?.recoveries);
   if (data?.status !== "found" || !data.product || typeof data.product !== "object") {
     return null;
   }
@@ -98,10 +99,70 @@ export function completeBarcodeScan({ operationId, barcode, barcodeType, source 
   return callScanBarcode({ action: "complete", operationId, barcode, barcodeType, source });
 }
 
+// Adding a product the scan didn't find is free. The app only asks; the server
+// checks the miss itself (catalogue and providers) and, if it's genuine,
+// turns the held scan into a free recovery for this barcode. Resolves to
+// { status, recoveries } from the server, or null when the request failed (in
+// which case asking again is allowed). status is "recovery", "recovery_limit"
+// (the monthly limit for adding products is reached: the scan was released
+// uncharged and can't continue), "not_eligible", "unmetered" or "succeeded".
+// recoveries is the server's { limit, used, remaining, resetsAt } or null.
+// A photo submission waits for this first.
+const recoveryRequests = new Map();
+
+function toRecoveryResult(status, recoveries) {
+  if (typeof status !== "string" || !status) return null;
+  const allowance =
+    recoveries && typeof recoveries === "object" && Number.isFinite(recoveries.limit)
+      ? recoveries
+      : null;
+  return { status, recoveries: allowance };
+}
+
+export function requestScanRecovery({ operationId, barcode, barcodeType }) {
+  if (!operationId || !barcode) return Promise.resolve(null);
+  const pending = recoveryRequests.get(operationId);
+  if (pending) return pending;
+
+  const request = callScanBarcode({
+    action: "recover",
+    operationId,
+    barcode,
+    barcodeType,
+  })
+    .then((data) => toRecoveryResult(data?.status, data?.recoveries))
+    .catch((error) =>
+      // An operation closed by the monthly limit refuses further work with
+      // this code (e.g. after the app was reopened).
+      error?.code === "scan_recovery_limit"
+        ? toRecoveryResult("recovery_limit", error?.body?.recoveries)
+        : null
+    )
+    .then((result) => {
+      if (!result) recoveryRequests.delete(operationId);
+      return result;
+    });
+  recoveryRequests.set(operationId, request);
+  return request;
+}
+
+// Lookups that confirm a miss grant the recovery (or report the monthly
+// limit) themselves; this records the answer so a later "recover" isn't
+// needed.
+export function noteScanRecovery(operationId, status, recoveries) {
+  if (operationId && (status === "recovery" || status === "recovery_limit")) {
+    recoveryRequests.set(
+      operationId,
+      Promise.resolve(toRecoveryResult(status, recoveries))
+    );
+  }
+}
+
 // Returns a held scan after a failure or when the member leaves without a
 // result. Succeeded scans are never released. Best effort.
 export function releaseBarcodeScan(operationId) {
   if (!operationId) return Promise.resolve(null);
+  recoveryRequests.delete(operationId);
   return invokeAccountFunction(SCAN_BARCODE_FUNCTION, { action: "release", operationId })
     .then((data) => {
       useAccountAccessStore.getState().refresh({ force: true });

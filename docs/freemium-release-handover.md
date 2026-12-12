@@ -5,6 +5,11 @@ deployed, committed or pushed.** No store build has been touched. Production
 was only inspected (section 4.1). This document is based on the code in this
 working tree.
 
+Update 10 December 2026: the allowance migration and the ten Phase 1 functions
+are now deployed. Fixes from testing the development build are local only;
+section 10 lists them, the cause of the subscription-status warning, and what
+needs deploying.
+
 **Evidence enforcement is deferred, not completed.** The lockdown migration
 would break every app version currently installed, so it now lives in
 `supabase/migrations-deferred/` until Phase 3. Until then, detailed evidence,
@@ -34,8 +39,9 @@ Read section 1 before deploying anything.
 
 | Area | Free | Premium |
 |------|------|---------|
-| Scans (barcode and photo share one allowance) | 3 successful scans per calendar month, resetting 00:00 UTC on the 1st. Failed scans aren't counted; a photo rescue of the same product is the same scan. | No monthly limit |
-| Product details | Identity, label ingredients and doses, overall score, red-to-green rating, safety information | Plus benefit scores, study summaries, references |
+| Scans (barcode and photo share one allowance) | 3 successful scans per calendar month, resetting 00:00 UTC on the 1st. Failed scans aren't counted. Adding a product the server confirmed is missing (photo-assisted) is free (section 10.2). | No monthly limit |
+| Product details | Identity, label ingredients and amounts, overall score, red-to-green rating, safety information | Plus benefit scores, study summaries, references, and dose-adequacy assessments ("Meets target dose", "Underdosed", ...) |
+| Tracker evidence badges ("Good evidence", "Poor evidence") | Shown (from the free overall score) | Shown |
 | Rankings (ingredient, product, by benefit) | Locked entry that opens the paywall; no ranking data is requested | Full |
 | Own Stack (the Tracker): add, edit, delete, mark taken, share | Free, no limit | Free |
 | Discover People: search by username, previews | Free | Free |
@@ -473,3 +479,325 @@ Neither involves code changed for this release.
 - **No retention job:** `monthly_usage_operations` keeps one small row per scan or view, with nothing yet purging old months.
 - **Healthcare API terms:** retailer product data found through Healthcare API is persisted into the shared catalogue, like Go-UPC data. Confirm the provider's terms allow storing it. Their docs don't cover caching or storage.
 - **Not built:** multiple named Stacks; a signed-out share preview; universal links; a forced-update mechanism.
+
+---
+
+## 10. Development-build feedback (10 December 2026)
+
+All of this is local. Nothing has been deployed, committed or pushed. The
+evidence lockdown is still deferred (`npm run check:migrations` passes), and
+the Healthcare API is still disabled (no key set, no provider config changed).
+
+### 10.1 What changed
+
+| # | Feedback | Change |
+|---|----------|--------|
+| 1 | "Your profile" layout | The form now has the same 24-point side padding as the title, 28 points below the subtitle and 20 between fields. It scrolls with the keyboard (dismissed by dragging), and Next/Done move through the fields. Existing accounts are still asked only for missing fields, and saved values are never overwritten. |
+| 2 | Onboarding order | Intro slides → Premium offer (has a close button; purchasing is optional) → Create account → Your profile → Apple Health (iOS, optional) → reminders (optional) → Home. Closing the offer, or "Continue without Premium" if it can't load, goes to Create account. Contextual paywalls elsewhere are unchanged and return to the screen underneath. |
+| 2 | Purchases before sign-up | They belong to RevenueCat's anonymous customer until the account exists. `logIn()` merges them into the new account; if it doesn't, the app syncs the receipt. The first server check now waits (up to 10 seconds) for RevenueCat on the device to switch to the new account, so the server isn't asked about an empty account first. |
+| 2 | Apple Health missing after delete and recreate | **Cause:** the Apple Health step set a device-wide flag (`suppro.onboarding.appleHealthCompleted.v1`). The gate treated it as "already offered" for every later account, and account deletion didn't remove it. A second device-wide flag ("connect requested") would also have auto-connected Apple Health for any later account. **Fix:** both are per account, and deletion removes them along with the deleted account's other markers. If this iPhone has already answered the Health permission sheet, iOS doesn't ask again; the step says so and connects using the existing permissions. Connecting now also syncs Apple Health into the new account straight away. |
+| 2 | Returning members | The Apple Health and reminder steps belong to new accounts only. Create account marks the account (unless it had already finished setup, e.g. "Continue with Apple" for an existing account). The mark is cleared when setup finishes. Logging in never repeats onboarding. |
+| 3 | Free "Add product" | See 10.2. |
+| 4 | Dose assessments | "Meets target dose", "Effective, slightly below target", "Underdosed", "Severely underdosed" and "Above target range" are Premium. Free members see a "Dose check · Premium" pill that opens the paywall. The label amount, neutral states ("Dose target unavailable"), the overall score and safety information stay free. |
+| 5 | Subscription warning | See 10.3. |
+| 6 | Tracker evidence badges | They were loaded only for Premium members. They come from the same free overall score as product pages, so they now show for everyone. Dose assessments and research stay separately gated. |
+| 7 | Reminders after sign-up | A new optional step. "Turn on reminders" asks iOS/Android. Already allowed: the step is skipped. Denied: "Open Settings" or "Not now". Either way it counts as the one automatic prompt, so Home doesn't ask again. The per-account reminder preference and scheduling are unchanged. |
+| 8 | Profile privacy and Stack sharing | See 10.4. |
+
+### 10.2 Adding a missing product doesn't use a free scan
+
+The server, not the app, decides when a scan's held allowance unit becomes a
+free **recovery**:
+
+- **When.** After `scan-barcode` confirms the miss itself: its own catalogue
+  has no product with label text, and the providers return nothing (or a
+  product without label text). This happens inside `lookup`, or in the new
+  `recover` action for paths that never reached the providers (for example a
+  catalogue product without ingredients). An outage can't confirm a miss.
+- **What it is.** The reservation is converted to a `recovery` operation that
+  the allowance never counts (migration `202612100001_add_scan_recovery.sql`).
+  The photo-assisted addition continues the same operation. `scan-supplement-photos`
+  counts an attempt before any OCR or model work and never finalises a
+  recovery as a scan.
+- **What the app can and can't do.** The app can only ask. There is no "skip
+  allowance" flag; extra request fields are ignored.
+- **Limits.**
+  - A recovery is bound to its barcode and lasts an hour.
+  - Each recovery allows 5 photo attempts.
+  - A member can have 10 recoveries a month.
+  - Past either limit nothing is charged.
+  - **At the monthly limit:**
+    - The failed scan's held unit is released, so the scan allowance is
+      exactly as it was before that scan.
+    - The scan is closed, so photos can't be added to it or charged to it.
+      `scan-supplement-photos` refuses with `scan_recovery_limit` (429), not
+      a paywall code, and older builds get the same refusal.
+    - Every answer carries the server's allowance (`recoveries`: limit, used,
+      remaining, reset date).
+    - The scanner's message is built from that answer
+      (`describeProductAddition`), never assumed.
+    - **The limit stays hidden in normal use.** There is no counter or
+      "additions remaining" message anywhere. "Adding it won't use one of
+      your free scans" (with no number) appears only after the server has
+      granted the free addition.
+    - Past the limit, the not-found pop-up looks normal. Only when the member
+      taps "Take pictures" does an alert explain the limit: they've already
+      added 10 products this month, this scan didn't use a free scan, and
+      when they can add more (or with Premium). The product page's "improve
+      with photos" behaves the same way.
+    - The three-scans counter is unchanged.
+  - Rate limits, product verification and operation-id retry protection are
+    unchanged.
+- **Ordinary scans are unaffected.** Standalone successful barcode and photo
+  scans still share the 3-a-month allowance.
+- **Installed builds benefit too.** The grant happens during the server's
+  lookup, which they already call.
+
+### 10.3 Subscription warning: cause and fix
+
+The Settings message "We couldn't check your subscription right now…" was
+driven only by RevenueCat's SDK on the device (`configurationError`). Three
+problems in the code combined so that a Free account could see it for the
+whole session:
+
+1. **Slow offerings counted as a failed check.** The first status check after
+   launch fetched customer info *and* offerings (the paywall's App Store
+   products) under one 12-second timeout. Offerings are often slow, or fail,
+   in development and sandbox builds. When they did, the whole check failed
+   and was recorded as a configuration error.
+2. **The error never cleared.** A later successful check didn't reset it, and
+   "Try again" couldn't clear it either.
+3. **The server's answer was ignored.** `account-access` checks RevenueCat's
+   REST API with the server key and had a verified answer ("Free"), but the
+   Settings card never used it.
+
+Points 1 and 2 are the most likely cause of what you saw. I couldn't read the
+phone's logs to confirm the exact error. Development builds now log
+`[revenuecat] Subscription status check failed` with the error name, code and
+message to the Metro console, so the next occurrence will show it.
+
+The other areas you asked about checked out. Authentication requires a
+signed-in, non-anonymous session. The RevenueCat app user id is the Supabase
+user id on both sides. New customers without a subscription are handled
+correctly: RevenueCat returns an empty customer, which the server reads as
+Free.
+
+**Fix:**
+
+- Offerings have their own timeout and can't fail the status check.
+- A failed first check is recorded as a temporary `statusCheckError`. It is
+  retried after 4 seconds and whenever the app returns to the foreground, and
+  it clears on any later success.
+- Settings uses both answers (`resolveSubscriptionStatusView`). Either check
+  confirming an active entitlement shows Premium, and a successful check
+  without one shows Free.
+- The warning shows only when neither check has succeeded. Its "Try again"
+  re-asks RevenueCat on the device and forces the server to re-check.
+- A failed request is never read as Free, and Premium is never assumed.
+- Previously verified access is preserved: the SDK's cached customer info is
+  used, and the server keeps its 24-hour stale cache during an outage.
+
+### 10.4 Profile privacy and Stack sharing
+
+- **Search.** Discover People still searches public profiles only.
+- **Turning sharing on.** Stack sharing can't be turned on while the profile
+  is private. Profile & Privacy explains that the profile must be public and
+  asks before making it public. On My Stack, the publish confirmation for a
+  private profile reads "Make public and publish".
+- **Going private.** Making the profile private asks for confirmation and turns
+  Stack sharing off in the same change. A public profile can still keep its
+  Stack private.
+- **Server enforcement**
+  (`202612100002_require_public_profile_for_shared_stack.sql`):
+  - A trigger refuses turning sharing on for a private profile (23514
+    `stack_requires_public_profile`).
+  - Going private turns sharing off and deletes the published copy.
+  - Stack writes need both settings public.
+  - Shared links and open viewing sessions lose access immediately, because
+    every view and refresh re-reads the live settings.
+- **Allowance.** Own-Stack access stays free and unlimited. Refused, private
+  and empty Stack requests don't spend the viewing allowance. One viewing a
+  month: reopening is another viewing, refreshing within one isn't. All of
+  this is covered by the new database tests.
+- **Existing inconsistent records.** These are profiles that are private but
+  still have sharing on. `202612100003_disable_stacks_on_private_profiles.sql`
+  turns their sharing off and never makes a profile public. I didn't query
+  production. To see how many there are before applying it (read-only):
+  `select count(*) from public.public_profiles where profile_visibility = 'private' and stack_visibility = 'public';`.
+  These Stacks were never visible to anyone, because viewing already required
+  a public profile.
+
+### 10.5 What needs deploying (not done)
+
+| Order | Item | Why |
+|-------|------|-----|
+| 1 | Migration `202612100001_add_scan_recovery.sql` | Adds the `recovery` status and its two functions. It must be applied before the functions below, which call them. |
+| 2 | Migration `202612100002_require_public_profile_for_shared_stack.sql` | The privacy rule. |
+| 3 | Migration `202612100003_disable_stacks_on_private_profiles.sql` | One-off data correction. Run the read-only count above first. |
+| 4 | Edge Function `scan-barcode` | `recover` action; recovery granted after a confirmed miss. |
+| 5 | Edge Function `scan-supplement-photos` | Free photo addition for recoveries, with attempt counting. |
+| 6 | App build (Phase 2) | Every client change in 10.1. |
+
+`account-access`, `premium-content` and `stacks-discovery` import the changed
+shared files (`_shared/access.ts`, `_shared/access-policy.js`). The additions
+don't change their behaviour, so redeploying them is optional. No secrets
+change.
+
+**Installed builds** (with 1–5 deployed):
+
+- They get the free recovery for not-found products automatically.
+- If an older build tries to turn on Stack sharing for a private profile, the
+  database now refuses it. That older build shows its generic "That username
+  isn't available." message.
+- Making a profile private in an older build now also turns sharing off,
+  which is the intended rule.
+
+### 10.6 Tests (10 December 2026, local machine)
+
+| Check | Result |
+|-------|--------|
+| `npm run lint` | 0 problems |
+| All Node suites (`node --test scripts/lib/*.test.mjs`) | 916 of 918 pass; the 2 failures are the pre-existing ones above |
+| `npm run test:functions` | 567/567 |
+| `npm run test:db` (disposable Postgres, 34 migrations) | All 7 files pass: allowances 52/52, new `scan_recovery_and_stack_privacy_test.sql` 45/45 (rerun after the recovery-limit change), Stacks RLS 30/30, discovery 36/36, profile pictures 29/29, username cooldown 25/25, photo persistence 30/30, plus the last-free-scan race check. The container and image were removed afterwards. |
+| `deno check` (run from `supabase/functions`) on the ten Phase 1 functions | 0 errors each |
+| `npm run check:migrations` | Passes (34 migrations, lockdown still deferred) |
+| `deno lint` (not the project gate) | Unchanged in `scan-barcode` and `scan-supplement-photos`; two new `no-explicit-any` in `_shared/access.ts`, matching its existing helpers |
+
+New regression tests:
+
+- **Free add-product exception:** the server decides; there's no client flag;
+  retries, reopening and saving don't charge; recoveries can't be finalised;
+  limits; Premium and outages.
+- **Subscription status:** a checked account is Free with no warning; a failed
+  request is never Free or Premium; the retry; the provider recovers.
+- **Privacy enforcement:** in the database and the app helpers.
+- **Onboarding:** the order; the deleted-account Apple Health regression;
+  returning members; dose and tracker gating.
+
+Existing database tests that created a "public Stack on a private profile"
+were updated, because that state is no longer allowed.
+
+### 10.7 Limitations
+
+- **Dose assessments are gated in the app only.** The dose targets they're
+  computed from (`supplements.recommended_dose_json` and
+  `dose_scoring_profile_json`) are still readable through the public API, like
+  the evidence covered by the deferred lockdown. Enforcing it means adding
+  those columns to the Phase 3 lockdown and serving assessments from
+  `premium-content`. The deferred file is checksum-pinned, so this would be a
+  new deferred migration, not an edit.
+- **Recovery abuse.** A made-up barcode can still yield up to 10 free photo
+  analyses a month (5 attempts each). DSLD is checked only in the app, so a
+  modified app could ask for a recovery for a product DSLD knows.
+- **Apple Health permission state.** HealthKit doesn't reveal read
+  permissions, only whether the sheet has been answered.
+- **Earlier Apple Health connections.** Members who connected under the old
+  device-wide flag aren't auto-reconnected when they next sign in. They
+  connect once from Connections.
+- **Reminders.** "Not now" uses up the one automatic reminder prompt.
+  Reminders can still be turned on later in Settings.
+- **Purchase transfer.** A purchase made on the onboarding paywall before
+  *logging in* to an existing account (rather than creating one) follows
+  RevenueCat's transfer rules.
+
+### 10.8 Phone checks to repeat (development build, test backend)
+
+1. **New account, iPhone (delete any existing account first):**
+   - Go through the slides and the Premium offer, close it, then Create
+     account.
+   - "Your profile": nothing touches the screen edges, fields are spaced, and
+     the keyboard doesn't hide the field you're typing in.
+   - Apple Health appears: connect, or "Not now".
+   - The reminders step appears: allow, or "Not now".
+   - Home opens, with no second notification prompt on Home.
+2. **Delete that account and create another:** Apple Health appears again.
+   If iOS had already granted it, the step says so and doesn't show the
+   system sheet.
+3. **Sign out and log back in to an existing account:** no profile,
+   Apple Health or reminder steps unless a required field is missing.
+4. **Purchase from the onboarding offer (sandbox), then create the account:**
+   Settings shows Premium, and Premium content unlocks.
+5. **Settings on a Free account:** "Free plan", no warning, including after
+   turning on airplane mode, launching, then turning it off again. The warning
+   may show while offline; "Try again" once online should clear it.
+6. **Scan a barcode SUPPRO doesn't know (Free account, note the remaining
+   scans):**
+   - "Take pictures" and add the product: the remaining count doesn't drop.
+   - Retake photos once, and open the product afterwards: still no drop.
+   - Then scan a known product: the count drops by one.
+   - To check the monthly limit, temporarily lower `SCAN_RECOVERY_MONTHLY_LIMIT`
+     on the test backend, or add products past it. Scanning another unknown
+     barcode should show the normal pop-up. Tapping "Take pictures" should
+     explain the limit and not open the camera, and the remaining scans
+     shouldn't change. Below the limit, no addition count appears anywhere.
+7. **Product page on Free:** dose rows show the amount and "Dose check ·
+   Premium". Tapping the pill opens the paywall; closing it returns to the
+   page. Premium shows the assessments.
+8. **Tracker on Free:** supplements show "GOOD/POOR EVIDENCE" badges.
+9. **Profile & Privacy:**
+   - With a private profile, turn on Public Stack: an explanation appears;
+     cancel and nothing changes.
+   - Make the profile public, publish the Stack and share the link.
+   - On a second account (Free), open the link: one viewing is used.
+   - Make the first profile private (confirm): Public Stack turns off.
+   - Refresh the second account's open view: it becomes unavailable, and no
+     extra viewing is used.
+   - Make the profile public again: the Stack stays private.
+
+### 10.9 Tap delays (10 December 2026)
+
+App-only change; it ships with the Phase 2 build. Nothing to deploy.
+
+- **Premium buttons open the paywall straight away.** Before, every Premium
+  button first re-synced the App Store purchases with RevenueCat and re-read
+  the subscription status over the network, which took several seconds. The
+  paywall now opens from the status already held. That status is the device's
+  RevenueCat customer info, kept current by its listener, and the server's
+  `account-access` answer. It waits only if a sign-in or sign-out is still
+  switching RevenueCat's account. A member whose subscription isn't on this
+  account yet uses Restore on the paywall. Purchase and restore still re-check
+  before unlocking.
+- **Navigation no longer re-renders every screen.** `useSubscriptionAccess`
+  read the current route, so each navigation re-rendered every mounted screen
+  using it before the next page could open. It no longer reads the route.
+  The fallback paywall route sets its own flag instead
+  (`setSubscriptionPaywallRouteActive`).
+- **Timing logs (development builds only):** `src/lib/tapTiming.js` logs
+  `[tap-timing]` lines. For a temporary comparison, set
+  `TAP_TIMING_BEFORE_FIX` to `ENABLED && true` to restore the old behaviour.
+  Delete that switch once the comparison is done.
+
+**Paywall sessions (12 December 2026).** RevenueCat's `presentPaywall`
+(react-native-purchases-ui 10.0.1) resolves once, when the paywall closes:
+`PURCHASED`, `RESTORED`, or `CANCELLED` by default. It sends nothing when the
+paywall appears.
+
+- The 15-second timeout around it is gone, so a customer can stay on the
+  paywall as long as they like.
+- `premiumTapGate` (`features/subscriptions/premiumTapGate.js`) keeps one
+  paywall at a time until it closes or fails.
+- After a verified purchase or restore, the feature that was tapped opens
+  once, on the same screen and account. The listener's customer info counts
+  as verification if the status check after the paywall fails. Dismissing
+  returns to the same screen.
+- If iOS has no window to present on, RevenueCat never resolves and Premium
+  buttons stay blocked until the app restarts. This shouldn't happen while
+  the app is in the foreground.
+
+**Taps while the status loads (12 December 2026).**
+
+- A Premium tap while the subscription status is still loading shows
+  "Checking SUPPRO Premium…" with Cancel. This is `PremiumTapGateHost`, shown
+  above native modals.
+- The tap is remembered; only one is kept, and the latest wins. Premium then
+  opens the feature, and Free gets the paywall.
+- A failed check, or one taking more than 12 seconds, offers "Try again" or
+  Cancel.
+- Leaving the screen, or a change of account, drops the tap.
+- When the status is already known, Premium opens the feature at once and
+  Free gets the paywall at once.
+- Buttons reachable on Free hand over what to open later
+  (`runWithSubscriptionAccess`, or `requireSubscriptionAccess(name,
+  { onAccess })`): AI chat, Rankings, Me's Adherence and Health, and the
+  product page's favourites and rankings.

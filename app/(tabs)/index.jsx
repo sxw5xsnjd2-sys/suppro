@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { View, Text, StyleSheet, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useIsFocused } from "@react-navigation/native";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import { HomeHeader } from "@/features/supplements/components/HomeHeader";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
+import { SUBSCRIPTION_STATUS_VIEWS } from "@/features/subscriptions/accessPolicy";
+import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
 import {
   ChatFloatingButton,
   EvidenceDots,
@@ -41,6 +44,8 @@ const EVIDENCE_POINTS = {
 
 const AI_SUMMARY_CACHE_KEY = "suppro.stats.aiSummary.v1";
 const AI_SUMMARY_WINDOW_DAYS = 30;
+// Sparkle and "Read more", matching the scan and chat buttons' violet shadow.
+const AI_SUMMARY_ACCENT = appTheme.tabBar.scanButtonShadowColor;
 
 function EmptyState() {
   const { requireSubscriptionAccess } = useSubscriptionAccess();
@@ -276,6 +281,7 @@ function parseAiSummaryCache(raw) {
       return null;
     }
     return {
+      accountId: typeof parsed.accountId === "string" ? parsed.accountId : null,
       generatedForDate: parsed.generatedForDate,
       generatedAt:
         typeof parsed.generatedAt === "string" ? parsed.generatedAt : null,
@@ -345,6 +351,53 @@ function formatSelectedDateHeading(date) {
     .toUpperCase();
 }
 
+// The AI summary's look, shared by the Premium summary, the Free offer and
+// the placeholder while the subscription status loads: the brand gradient,
+// a soft violet shadow and a sparkle heading. With onPress the whole card is
+// a button.
+function AISummaryFrame({ children, onPress, ...accessibilityProps }) {
+  const content = (
+    <LinearGradient
+      colors={appTheme.gradients.accent}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={styles.aiSummaryFill}
+    >
+      {children}
+    </LinearGradient>
+  );
+
+  if (!onPress) return <View style={styles.aiSummaryFrame}>{content}</View>;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      {...accessibilityProps}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.aiSummaryFrame,
+        pressed && styles.aiSummaryFramePressed,
+      ]}
+    >
+      {content}
+    </Pressable>
+  );
+}
+
+function AISummaryHeading({ trailing = null }) {
+  return (
+    <View style={styles.aiSummaryHeader}>
+      <View style={styles.aiSummaryTitleRow}>
+        <View style={styles.aiSummaryIcon}>
+          <Ionicons name="sparkles" size={14} color={AI_SUMMARY_ACCENT} />
+        </View>
+        <Text style={styles.aiSummaryTitle}>Your AI summary</Text>
+      </View>
+      {trailing}
+    </View>
+  );
+}
+
 function AISummaryCard({
   summary,
   loading,
@@ -355,15 +408,16 @@ function AISummaryCard({
   source,
 }) {
   return (
-    <PrimaryCard style={styles.aiSummaryCard}>
-      <View style={styles.aiSummaryHeader}>
-        <Text style={styles.aiSummaryTitle}>Your AI summary</Text>
-        <Text style={styles.aiSummaryMeta}>
-          {generatedLabel
-            ? `Updated ${generatedLabel}`
-            : `Last ${AI_SUMMARY_WINDOW_DAYS} days`}
-        </Text>
-      </View>
+    <AISummaryFrame>
+      <AISummaryHeading
+        trailing={
+          <Text style={styles.aiSummaryMeta}>
+            {generatedLabel
+              ? `Updated ${generatedLabel}`
+              : `Last ${AI_SUMMARY_WINDOW_DAYS} days`}
+          </Text>
+        }
+      />
 
       <Text
         style={styles.aiSummaryBody}
@@ -376,10 +430,20 @@ function AISummaryCard({
       </Text>
 
       {(!loading || summary) && (
-        <Pressable onPress={onToggleExpanded} style={styles.aiSummaryReadMore}>
+        <Pressable
+          onPress={onToggleExpanded}
+          hitSlop={8}
+          accessibilityRole="button"
+          style={styles.aiSummaryReadMore}
+        >
           <Text style={styles.aiSummaryReadMoreText}>
-            {expanded ? "Show less" : "...Read more"}
+            {expanded ? "Show less" : "Read more"}
           </Text>
+          <Ionicons
+            name={expanded ? "chevron-up" : "chevron-down"}
+            size={14}
+            color={AI_SUMMARY_ACCENT}
+          />
         </Pressable>
       )}
 
@@ -391,7 +455,54 @@ function AISummaryCard({
           Using local fallback summary.
         </Text>
       ) : null}
-    </PrimaryCard>
+    </AISummaryFrame>
+  );
+}
+
+// The summary's place on Home for Free members: no summary, just what
+// Premium adds. Tapping anywhere opens the paywall over Home. While the
+// subscription status is still loading it shows a neutral placeholder, so a
+// Premium member doesn't see the offer flash at launch.
+const AI_SUMMARY_LOCKED_MESSAGE =
+  "Unlock personalised insights into your supplement routine and health trends.";
+
+function LockedAISummaryCard({ checking, onPress }) {
+  if (checking) {
+    return (
+      <AISummaryFrame
+        onPress={onPress}
+        accessibilityLabel="Your AI summary, loading"
+      >
+        <AISummaryHeading />
+        <View style={styles.aiSummaryPlaceholder} />
+      </AISummaryFrame>
+    );
+  }
+
+  return (
+    <AISummaryFrame
+      accessibilityLabel={`Your AI summary, part of SUPPRO Premium. ${AI_SUMMARY_LOCKED_MESSAGE}`}
+      accessibilityHint="Opens SUPPRO Premium"
+      onPress={onPress}
+    >
+      <AISummaryHeading
+        trailing={
+          <View style={styles.aiSummaryPremiumBadge}>
+            <Ionicons
+              name="lock-closed"
+              size={11}
+              color={appTheme.colors.textSecondary}
+            />
+            <Text style={styles.aiSummaryPremiumBadgeText}>Premium</Text>
+          </View>
+        }
+      />
+      <Text style={styles.aiSummaryBody}>{AI_SUMMARY_LOCKED_MESSAGE}</Text>
+      <View style={styles.aiSummaryCta}>
+        <Text style={styles.aiSummaryCtaText}>Unlock with Premium</Text>
+        <Ionicons name="arrow-forward" size={14} color="#FFFFFF" />
+      </View>
+    </AISummaryFrame>
   );
 }
 
@@ -493,17 +604,20 @@ function SupplementRow({
   );
 }
 
-export default function HomeScreen() {
-  const { hasActiveAccess, requireSubscriptionAccess } = useSubscriptionAccess();
+// The personalised summary, for Premium only: its inputs, the cached or
+// generated summary and the local fallback are all worked out in here, so
+// nothing runs for Free members. ai-supplement also refuses without an
+// active entitlement.
+const PremiumAISummary = React.memo(function PremiumAISummary({
+  accountId,
+  supplements,
+  takenTimesByDate,
+  ratingBySupplementId,
+  selectedDate,
+}) {
   const isFocused = useIsFocused();
-  const supplements = useSupplementsStore((s) => s.supplements);
-  const selectedDate = useSupplementsStore((s) => s.selectedDate);
-  const takenTimesByDate = useSupplementsStore((s) => s.takenTimesByDate);
-  const toggleTaken = useSupplementsStore((s) => s.toggleTaken);
   const healthEntries = useHealthStore((s) => getEffectiveEntries(s));
   const healthMetrics = useHealthStore((s) => s.metrics);
-
-  const [ratingBySupplementId, setRatingBySupplementId] = useState({});
   const [today, setToday] = useState(() => toISODate(new Date()));
   const [aiSummaryText, setAiSummaryText] = useState("");
   const [, setAiSummaryRecommendations] = useState([]);
@@ -513,45 +627,10 @@ export default function HomeScreen() {
   const [aiSummaryError, setAiSummaryError] = useState(null);
   const [aiSummaryExpanded, setAiSummaryExpanded] = useState(false);
 
-  const dueSupplements = useMemo(
-    () =>
-      supplements
-        .filter((supplement) =>
-          isSupplementScheduledOnDate(supplement, selectedDate)
-        )
-        .sort((a, b) => a.timeMinutes - b.timeMinutes),
-    [supplements, selectedDate]
-  );
-
-  const takenTimes = useMemo(
-    () => takenTimesByDate[selectedDate] ?? {},
-    [takenTimesByDate, selectedDate]
-  );
-
   useEffect(() => {
     if (!isFocused) return;
     setToday(toISODate(new Date()));
   }, [isFocused]);
-
-  useEffect(() => {
-    let active = true;
-    if (!hasActiveAccess || !supplements?.length) {
-      setRatingBySupplementId({});
-      return () => {
-        active = false;
-      };
-    }
-    getTrackedSupplementEvidenceScores(supplements)
-      .then((map) => {
-        if (active) setRatingBySupplementId(map);
-      })
-      .catch(() => {
-        if (active) setRatingBySupplementId({});
-      });
-    return () => {
-      active = false;
-    };
-  }, [hasActiveAccess, supplements]);
 
   const analysisStart = useMemo(() => {
     const dateCandidates = [today];
@@ -902,26 +981,21 @@ export default function HomeScreen() {
   }, [aiSummaryGeneratedAt]);
 
   useEffect(() => {
-    if (!hasActiveAccess) {
-      setAiSummaryText("");
-      setAiSummaryRecommendations([]);
-      setAiSummaryGeneratedAt(null);
-      setAiSummarySource("openai");
-      setAiSummaryLoading(false);
-      setAiSummaryError(null);
-      return undefined;
-    }
-
     if (!isFocused) return undefined;
     let cancelled = false;
 
     const hydrateOrGenerate = async () => {
       setAiSummaryError(null);
 
+      // Only this account's summary: sign-out clears the cache, and a record
+      // left by another account (or an older one without an account) is
+      // ignored rather than shown.
       const cachedRaw = await AsyncStorage.getItem(AI_SUMMARY_CACHE_KEY);
       const cached = cachedRaw ? parseAiSummaryCache(cachedRaw) : null;
       if (
         cached &&
+        accountId &&
+        cached.accountId === accountId &&
         cached.generatedForDate === today &&
         typeof cached.summary === "string" &&
         cached.summary.trim()
@@ -1002,6 +1076,7 @@ export default function HomeScreen() {
         const data = await response.json();
         const normalized = normalizeAiSummaryPayload(data);
         const record = {
+          accountId,
           generatedForDate: today,
           generatedAt: new Date().toISOString(),
           source: "openai",
@@ -1028,6 +1103,7 @@ export default function HomeScreen() {
         }
         console.error("Failed to generate AI home summary", error);
         const fallbackRecord = {
+          accountId,
           generatedForDate: today,
           generatedAt: new Date().toISOString(),
           source: "fallback",
@@ -1057,11 +1133,74 @@ export default function HomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [aiFallbackSummary, aiSummaryInput, hasActiveAccess, isFocused, today]);
+  }, [accountId, aiFallbackSummary, aiSummaryInput, isFocused, today]);
 
   useEffect(() => {
     setAiSummaryExpanded(false);
   }, [aiSummaryText, selectedDate]);
+
+  return (
+    <AISummaryCard
+      summary={aiSummaryText}
+      loading={aiSummaryLoading}
+      expanded={aiSummaryExpanded}
+      onToggleExpanded={() => setAiSummaryExpanded((prev) => !prev)}
+      generatedLabel={aiSummaryGeneratedLabel}
+      error={aiSummaryError}
+      source={aiSummarySource}
+    />
+  );
+});
+
+export default function HomeScreen() {
+  const { requireSubscriptionAccess, subscriptionStatusView } =
+    useSubscriptionAccess();
+  const accountId = useAccountAccessStore((state) => state.accountId);
+  const supplements = useSupplementsStore((s) => s.supplements);
+  const selectedDate = useSupplementsStore((s) => s.selectedDate);
+  const takenTimesByDate = useSupplementsStore((s) => s.takenTimesByDate);
+  const toggleTaken = useSupplementsStore((s) => s.toggleTaken);
+
+  const [ratingBySupplementId, setRatingBySupplementId] = useState({});
+
+  const dueSupplements = useMemo(
+    () =>
+      supplements
+        .filter((supplement) =>
+          isSupplementScheduledOnDate(supplement, selectedDate)
+        )
+        .sort((a, b) => a.timeMinutes - b.timeMinutes),
+    [supplements, selectedDate]
+  );
+
+  const takenTimes = useMemo(
+    () => takenTimesByDate[selectedDate] ?? {},
+    [takenTimesByDate, selectedDate]
+  );
+
+  // Evidence badges ("Good evidence", "Poor evidence") come from the same free
+  // overall score shown on product pages, so they show for every member.
+  // Detailed research and dose assessments stay Premium elsewhere.
+  useEffect(() => {
+    let active = true;
+    if (!supplements?.length) {
+      setRatingBySupplementId({});
+      return () => {
+        active = false;
+      };
+    }
+    getTrackedSupplementEvidenceScores(supplements)
+      .then((map) => {
+        if (active) setRatingBySupplementId(map);
+      })
+      .catch(() => {
+        if (active) setRatingBySupplementId({});
+      });
+    return () => {
+      active = false;
+    };
+  }, [supplements]);
+
 
   const selectedDateHeading = useMemo(
     () => formatSelectedDateHeading(selectedDate),
@@ -1080,17 +1219,23 @@ export default function HomeScreen() {
         titleStyle={styles.dateHeading}
       />
 
-      {hasActiveAccess ? (
-        <AISummaryCard
-          summary={aiSummaryText}
-          loading={aiSummaryLoading}
-          expanded={aiSummaryExpanded}
-          onToggleExpanded={() => setAiSummaryExpanded((prev) => !prev)}
-          generatedLabel={aiSummaryGeneratedLabel}
-          error={aiSummaryError}
-          source={aiSummarySource}
+      {subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.PREMIUM ? (
+        // Keyed by account so nothing carries over to another account; it
+        // unmounts (state and all) as soon as Premium ends.
+        <PremiumAISummary
+          key={accountId ?? "no-account"}
+          accountId={accountId}
+          supplements={supplements}
+          takenTimesByDate={takenTimesByDate}
+          ratingBySupplementId={ratingBySupplementId}
+          selectedDate={selectedDate}
         />
-      ) : null}
+      ) : (
+        <LockedAISummaryCard
+          checking={subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.CHECKING}
+          onPress={() => requireSubscriptionAccess("ai_summary")}
+        />
+      )}
 
       {dueSupplements.length === 0 ? (
         <EmptyState />
@@ -1149,19 +1294,48 @@ const styles = StyleSheet.create({
   dateHeading: {
     textTransform: "uppercase",
   },
-  aiSummaryCard: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
+  aiSummaryFrame: {
     marginBottom: 16,
-    borderColor: "black",
-    borderWidth: 2,
+    borderRadius: appTheme.card.radius,
+    shadowColor: AI_SUMMARY_ACCENT,
+    shadowOpacity: 0.16,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 6,
+  },
+  aiSummaryFramePressed: {
+    transform: [{ scale: 0.98 }],
+    shadowOpacity: 0.1,
+  },
+  aiSummaryFill: {
+    borderRadius: appTheme.card.radius,
+    borderWidth: 1,
+    borderColor: "rgba(75,63,168,0.14)",
+    paddingHorizontal: spacing.md,
+    paddingTop: 12,
+    paddingBottom: 14,
+    gap: 6,
+    overflow: "hidden",
   },
   aiSummaryHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 4,
     gap: spacing.sm,
+  },
+  aiSummaryTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flexShrink: 1,
+  },
+  aiSummaryIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: appTheme.colors.surface,
   },
   aiSummaryTitle: {
     fontSize: 13,
@@ -1179,29 +1353,69 @@ const styles = StyleSheet.create({
   aiSummaryBody: {
     fontSize: 14,
     lineHeight: 19,
-    fontFamily: typography.fontFamily.body,
-    color: appTheme.colors.textBody,
+    fontFamily: typography.fontFamily.bodyMedium,
+    color: appTheme.colors.textStrong,
   },
   aiSummaryReadMore: {
+    flexDirection: "row",
+    alignItems: "center",
     alignSelf: "flex-start",
-    marginTop: 6,
+    gap: 4,
   },
   aiSummaryReadMoreText: {
     fontSize: 13,
     fontFamily: typography.fontFamily.bodySemiBold,
-    color: appTheme.colors.textStrong,
+    color: AI_SUMMARY_ACCENT,
   },
   aiSummaryError: {
-    marginTop: spacing.sm,
     fontSize: 12,
     fontFamily: typography.fontFamily.body,
     color: appTheme.colors.danger,
   },
   aiSummaryFallback: {
-    marginTop: spacing.sm,
     fontSize: 12,
     fontFamily: typography.fontFamily.body,
     color: appTheme.colors.textTertiary,
+  },
+  aiSummaryPremiumBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: appTheme.colors.borderSubtle,
+    backgroundColor: appTheme.colors.surface,
+  },
+  aiSummaryPremiumBadgeText: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontFamily: typography.fontFamily.bodySemiBold,
+    color: appTheme.colors.textStrong,
+  },
+  aiSummaryPlaceholder: {
+    height: 12,
+    width: "70%",
+    marginVertical: 3.5,
+    borderRadius: 6,
+    backgroundColor: "rgba(255,255,255,0.7)",
+  },
+  aiSummaryCta: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    marginTop: 4,
+    minHeight: 34,
+    paddingHorizontal: 14,
+    borderRadius: 17,
+    backgroundColor: appTheme.colors.textPrimary,
+  },
+  aiSummaryCtaText: {
+    fontSize: 13,
+    fontFamily: typography.fontFamily.bodySemiBold,
+    color: "#FFFFFF",
   },
   scheduleList: {
     marginBottom: 8,

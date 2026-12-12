@@ -57,8 +57,11 @@ insert into member_ids select username, public_id from public.public_profiles;
 
 select set_config('request.jwt.claims', '{"sub":"a1000000-0000-4000-8000-000000000003","role":"authenticated","is_anonymous":false}', true);
 insert into public.public_profiles (user_id, username) values ('a1000000-0000-4000-8000-000000000003', 'stack_hidden');
-update public.public_profiles set community_terms_version = '2026-11-15', stack_visibility = 'public';
+update public.public_profiles
+set community_terms_version = '2026-11-15', profile_visibility = 'public', stack_visibility = 'public';
 insert into public.stacks (user_id, items) values ('a1000000-0000-4000-8000-000000000003', '[{"type":"custom","name":"Secret"}]'::jsonb);
+-- Going private turns Stack sharing off too (202612100002).
+update public.public_profiles set profile_visibility = 'private';
 insert into member_ids select username, public_id from public.public_profiles;
 
 select set_config('request.jwt.claims', '{"sub":"a1000000-0000-4000-8000-000000000004","role":"authenticated","is_anonymous":false}', true);
@@ -170,7 +173,7 @@ select throws_ok(
 select is(
   public.get_stacks_profile('a1000000-0000-4000-8000-000000000001', (select public_id from member_ids where username = 'stack_hidden')),
   null,
-  'a private profile with a public Stack is unavailable'
+  'a profile made private is unavailable, Stack included'
 );
 select is(
   public.get_stacks_profile('a1000000-0000-4000-8000-000000000001', (select public_id from member_ids where username = 'stack_quiet')) -> 'stack',

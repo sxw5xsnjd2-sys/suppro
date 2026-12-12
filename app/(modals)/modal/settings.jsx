@@ -82,11 +82,24 @@ function BookPromoCard() {
         pressed && styles.bookPromoCardPressed,
       ]}
     >
-      <Image
-        source={SUPPRO_BOOK_IMAGE}
-        resizeMode="contain"
-        style={styles.bookPromoImage}
-      />
+      {/* The tilt and shadow sit on a wrapper: on the image itself the cover
+          didn't draw on iOS, leaving an empty space. */}
+      <View style={styles.bookPromoImageFrame}>
+        <Image
+          source={SUPPRO_BOOK_IMAGE}
+          resizeMode="contain"
+          style={styles.bookPromoImage}
+          onError={
+            __DEV__
+              ? (event) =>
+                  console.warn(
+                    "[book-image] failed to load",
+                    event?.nativeEvent?.error,
+                  )
+              : undefined
+          }
+        />
+      </View>
       <View style={styles.bookPromoCopy}>
         <Text style={styles.bookPromoEyebrow}>Want more?</Text>
         <Text style={styles.bookPromoTitle}>Buy our book</Text>
@@ -354,7 +367,7 @@ const styles = StyleSheet.create({
     transform: [{ scale: 0.985 }],
     shadowOpacity: 0.06,
   },
-  bookPromoImage: {
+  bookPromoImageFrame: {
     width: 86,
     height: 110,
     flexShrink: 0,
@@ -363,6 +376,10 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.18,
     shadowRadius: 12,
+  },
+  bookPromoImage: {
+    width: "100%",
+    height: "100%",
   },
   bookPromoCopy: {
     flex: 1,

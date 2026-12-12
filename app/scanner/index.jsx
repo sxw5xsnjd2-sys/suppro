@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
@@ -16,7 +17,9 @@ import { router, useLocalSearchParams } from "expo-router";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
 import {
+  describeProductAddition,
   formatScanAllowanceLabel,
+  PRODUCT_ADDITION_KINDS,
   METERED_FEATURES,
 } from "@/features/subscriptions/featureAccess";
 import { leaveScannerScreen } from "@/features/scanner/navigation";
@@ -160,6 +163,7 @@ export default function ScannerScreen() {
   const scannerStatus = useScannerStore((state) => state.status);
   const scanSessionId = useScannerStore((state) => state.scanSessionId);
   const scannerError = useScannerStore((state) => state.error);
+  const scanRecovery = useScannerStore((state) => state.recovery);
   const sourceParam = Array.isArray(params.source)
     ? params.source[0]
     : params.source;
@@ -226,6 +230,15 @@ export default function ScannerScreen() {
   const isProcessingScan = hasScanned || scannerStatus === "processing";
   const scanAllowanceLabel = formatScanAllowanceLabel(scanAccess);
   const showProductNotFoundPopup = scannerStatus === "not_found";
+  // Worded from the server's answer for this scan, never assumed. The monthly
+  // limit for adding products stays out of sight in normal use: it is only
+  // explained when someone past it taps "Take pictures".
+  const productAddition = describeProductAddition({
+    recovery: scanRecovery,
+    scanAccess,
+  });
+  const additionLimitReached =
+    productAddition.kind === PRODUCT_ADDITION_KINDS.LIMIT_REACHED;
   const showScannerErrorPopup = scannerStatus === "error";
   const productNotFoundMessage =
     (typeof scannerError?.message === "string" &&
@@ -255,6 +268,16 @@ export default function ScannerScreen() {
 
   const handleTakePictures = () => {
     if (!requireSubscriptionAccess("photo_rescue")) {
+      return;
+    }
+
+    // All of this month's free additions are used: explain, and don't open
+    // the camera. The server already released this scan uncharged.
+    if (additionLimitReached) {
+      Alert.alert("Monthly limit for adding products", productAddition.message, [
+        { text: "OK", style: "cancel" },
+        { text: "See SUPPRO Premium", onPress: () => openSubscriptionPaywall() },
+      ]);
       return;
     }
 
@@ -702,6 +725,14 @@ export default function ScannerScreen() {
               <Text style={styles.notFoundPopupMessage}>
                 {productNotFoundMessage}
               </Text>
+              {productAddition.kind === PRODUCT_ADDITION_KINDS.FREE ? (
+                <Text
+                  style={styles.notFoundPopupNote}
+                  accessibilityLiveRegion="polite"
+                >
+                  {productAddition.message}
+                </Text>
+              ) : null}
               <AppButton
                 accessibilityLabel="Take pictures"
                 variant="primary"
@@ -1001,6 +1032,13 @@ const styles = StyleSheet.create({
     lineHeight: 32,
     fontFamily: typography.fontFamily.headingSemiBold,
     color: appTheme.colors.textPrimary,
+  },
+  notFoundPopupNote: {
+    textAlign: "center",
+    fontSize: 14,
+    lineHeight: 20,
+    fontFamily: typography.fontFamily.body,
+    color: appTheme.colors.textSecondary,
   },
   notFoundPrimaryButton: {
     minWidth: 240,

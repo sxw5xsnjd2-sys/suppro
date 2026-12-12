@@ -144,8 +144,9 @@ select throws_ok(
 
 select lives_ok(
   $$update public.public_profiles
-    set stack_visibility = 'public', community_terms_version = '2026-11-15'$$,
-  'owner can make the Stack public (accepting the Community Guidelines)'
+    set profile_visibility = 'public', stack_visibility = 'public',
+        community_terms_version = '2026-11-15'$$,
+  'owner can make the profile and Stack public (accepting the Community Guidelines)'
 );
 
 select lives_ok(
@@ -339,7 +340,7 @@ select is(
 -- Account deletion -----------------------------------------------------------
 reset role;
 update public.public_profiles
-set stack_visibility = 'public'
+set profile_visibility = 'public', stack_visibility = 'public'
 where user_id = 'a0000000-0000-4000-8000-00000000000a';
 insert into public.stacks (user_id, items)
 values ('a0000000-0000-4000-8000-00000000000a', '[]'::jsonb);

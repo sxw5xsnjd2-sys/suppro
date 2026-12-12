@@ -1,11 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
+  Pressable,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { router, useLocalSearchParams } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import RevenueCatUI from "react-native-purchases-ui";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import { AppButton } from "@/components/common/ui";
@@ -14,6 +23,7 @@ import {
   resolveBackNavigationAction,
   resolveOnboardingPaywallViewState,
 } from "@/features/subscriptions/accessPolicy";
+import { setSubscriptionPaywallRouteActive } from "@/features/subscriptions/useSubscriptionAccess";
 import { appTheme, typography } from "@/theme";
 import { markOnboardingPremiumComplete } from "@src/lib/onboarding";
 
@@ -60,6 +70,38 @@ function hasActivePremiumEntitlement(customerInfo, entitlementId) {
   return Boolean(customerInfo?.entitlements?.active?.[entitlementId]);
 }
 
+// origin=onboarding: the Premium offer between the intro slides and Create
+// account. Purchasing is optional: closing the paywall (or "Continue without
+// Premium" when it can't load) goes to Create account. A purchase made here
+// belongs to RevenueCat's anonymous customer until the account is created,
+// when RevenueCatProvider moves it to the new account.
+// origin=app: the fallback for builds without the native paywall; closing it
+// returns to the screen underneath.
+// The X in the top right of the onboarding offer. RevenueCat's own close
+// button (displayCloseButton) isn't drawn by paywalls designed in the
+// RevenueCat dashboard, so SUPPRO draws its own. It's hidden while a purchase
+// or restore is in progress, so a payment can't be abandoned half way.
+function OnboardingOfferCloseButton({ onPress, disabled = false }) {
+  const insets = useSafeAreaInsets();
+  if (disabled) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Close"
+      accessibilityHint="Continues to creating your account without Premium"
+      hitSlop={8}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.closeButton,
+        { top: Math.max(insets.top, 12) + 8 },
+        pressed && styles.closeButtonPressed,
+      ]}
+    >
+      <Ionicons name="close" size={22} color={appTheme.colors.textPrimary} />
+    </Pressable>
+  );
+}
+
 // Book-offer props are left over from the former onboarding paywall; that
 // step no longer exists, so a cancelled purchase simply stays here.
 export default function OnboardingPaywallScreen({
@@ -74,6 +116,7 @@ export default function OnboardingPaywallScreen({
   const modeParam = Array.isArray(params.mode) ? params.mode[0] : params.mode;
   const returnsToApp = originParam === "app";
   const returnsToLogin = originParam === "login";
+  const isOnboardingOffer = originParam === "onboarding";
   const usesEmbeddedPaywall = modeParam !== "retake" && !returnsToApp;
   const {
     isReady,
@@ -82,7 +125,8 @@ export default function OnboardingPaywallScreen({
     isRestoring,
     isPresentingPaywall,
     isIdentitySyncing,
-    configurationError,
+    configurationError: sdkConfigurationError,
+    statusCheckError,
     actionError,
     refreshState,
     presentPremiumPaywall,
@@ -92,11 +136,16 @@ export default function OnboardingPaywallScreen({
     uiAvailable,
     entitlementId,
   } = useRevenueCat();
+  // A failed status check blocks purchasing here just like a configuration
+  // problem, and clears itself when a retry succeeds.
+  const configurationError = sdkConfigurationError || statusCheckError;
   const isCompletingRef = useRef(false);
   const hasRefreshedAccessRef = useRef(false);
   const [hasAttemptedPaywall, setHasAttemptedPaywall] = useState(false);
   const [timedOutStatus, setTimedOutStatus] = useState("");
   const [embeddedPaywallError, setEmbeddedPaywallError] = useState("");
+  // A purchase or restore started from the embedded paywall.
+  const [isTransactionInProgress, setIsTransactionInProgress] = useState(false);
 
   const paywallOffering = returnsToApp ? lapsedOffering : currentOffering;
   const hasPaywallPackages = Array.isArray(paywallOffering?.availablePackages)
@@ -187,6 +236,14 @@ export default function OnboardingPaywallScreen({
       isCompletingRef.current = false;
     }
   }, [returnsToApp, returnsToLogin]);
+
+  // Premium buttons elsewhere don't open the fallback paywall again while
+  // this one is showing.
+  useEffect(() => {
+    if (!returnsToApp) return undefined;
+    setSubscriptionPaywallRouteActive(true);
+    return () => setSubscriptionPaywallRouteActive(false);
+  }, [returnsToApp]);
 
   useEffect(() => {
     if (hasRefreshedAccessRef.current) {
@@ -295,12 +352,14 @@ export default function OnboardingPaywallScreen({
   );
 
   const handleEmbeddedPaywallError = useCallback(({ error } = {}) => {
+    setIsTransactionInProgress(false);
     setEmbeddedPaywallError(
       error?.message || "The paywall could not complete that action.",
     );
   }, []);
 
   const handleEmbeddedPurchaseCancelled = useCallback(() => {
+    setIsTransactionInProgress(false);
     setEmbeddedPaywallError("");
 
     if (
@@ -333,7 +392,9 @@ export default function OnboardingPaywallScreen({
   const errorMessage =
     (spinnerTimedOut ? getPaywallTimeoutMessage(timedOutStatus) : "") ||
     embeddedPaywallError ||
-    (usesEmbeddedPaywall && !uiAvailable ? PAYWALL_UNAVAILABLE_ERROR_MESSAGE : "") ||
+    (usesEmbeddedPaywall && !uiAvailable
+      ? PAYWALL_UNAVAILABLE_ERROR_MESSAGE
+      : "") ||
     actionError ||
     configurationError ||
     statusErrorMessage ||
@@ -341,17 +402,15 @@ export default function OnboardingPaywallScreen({
 
   const showError =
     spinnerTimedOut ||
-    (
-      !viewState.showActivity &&
+    (!viewState.showActivity &&
       !viewState.shouldAutoContinue &&
       Boolean(
         configurationError ||
-          actionError ||
-          statusErrorMessage ||
-          embeddedPaywallError ||
-          (usesEmbeddedPaywall && !uiAvailable)
-      )
-    );
+        actionError ||
+        statusErrorMessage ||
+        embeddedPaywallError ||
+        (usesEmbeddedPaywall && !uiAvailable),
+      ));
 
   if (
     usesEmbeddedPaywall &&
@@ -363,9 +422,14 @@ export default function OnboardingPaywallScreen({
         <RevenueCatUI.Paywall
           options={{
             offering: paywallOffering,
+            // SUPPRO draws the X itself (OnboardingOfferCloseButton).
             displayCloseButton: false,
           }}
+          onDismiss={isOnboardingOffer ? () => continueToAccount() : undefined}
+          onPurchaseStarted={() => setIsTransactionInProgress(true)}
+          onRestoreStarted={() => setIsTransactionInProgress(true)}
           onPurchaseCompleted={({ customerInfo }) => {
+            setIsTransactionInProgress(false);
             handleEmbeddedEntitlementUpdate(customerInfo).catch((error) => {
               setEmbeddedPaywallError(
                 error?.message || "Could not confirm premium access.",
@@ -373,6 +437,7 @@ export default function OnboardingPaywallScreen({
             });
           }}
           onRestoreCompleted={({ customerInfo }) => {
+            setIsTransactionInProgress(false);
             handleEmbeddedEntitlementUpdate(customerInfo).catch((error) => {
               setEmbeddedPaywallError(
                 error?.message || "Could not confirm premium access.",
@@ -383,70 +448,120 @@ export default function OnboardingPaywallScreen({
           onPurchaseCancelled={handleEmbeddedPurchaseCancelled}
           onRestoreError={handleEmbeddedPaywallError}
         />
+        {isOnboardingOffer ? (
+          <OnboardingOfferCloseButton
+            onPress={() => continueToAccount()}
+            disabled={isTransactionInProgress}
+          />
+        ) : null}
       </View>
     );
   }
 
   return (
-    <BackdropScreen scrollable={false}>
-      <View style={styles.screen}>
-        {showError ? (
-          <View style={styles.errorState}>
-            <Text style={styles.errorTitle}>{errorMessage}</Text>
-            <AppButton
-              label={isRefreshing ? "Trying again..." : "Try again"}
-              variant="primary"
-              size="md"
-              onPress={handleRetry}
-              disabled={isRefreshing || (!spinnerTimedOut && viewState.isBusy)}
-              style={styles.retryButton}
-              textStyle={styles.retryButtonText}
-            />
-          </View>
-        ) : viewState.status === "paywall_dismissed" ? (
-          <View style={styles.errorState}>
-            <AppButton
-              label={REOPEN_PAYWALL_LABEL}
-              variant="primary"
-              size="md"
-              onPress={handleOpenPaywall}
-              style={styles.retryButton}
-              textStyle={styles.retryButtonText}
-            />
-            {returnsToApp ? (
-              // SUPPRO's free features don't need a purchase, so declining
-              // always returns to the app.
+    <View style={styles.fill}>
+      <BackdropScreen scrollable={false}>
+        <View style={styles.screen}>
+          {showError ? (
+            <View style={styles.errorState}>
+              <Text style={styles.errorTitle}>{errorMessage}</Text>
               <AppButton
-                label="Not now"
-                variant="ghost"
+                label={isRefreshing ? "Trying again..." : "Try again"}
+                variant="primary"
                 size="md"
-                onPress={() => {
-                  const action = resolveBackNavigationAction({
-                    canGoBack: router.canGoBack(),
-                    fallbackHref: "/",
-                  });
-                  if (action.type === "back") router.back();
-                  else router.replace(action.href);
-                }}
+                onPress={handleRetry}
+                disabled={
+                  isRefreshing || (!spinnerTimedOut && viewState.isBusy)
+                }
                 style={styles.retryButton}
                 textStyle={styles.retryButtonText}
               />
-            ) : null}
-          </View>
-        ) : (
-          <View style={styles.loadingState}>
-            <ActivityIndicator size="small" />
-          </View>
-        )}
-      </View>
-    </BackdropScreen>
+              {isOnboardingOffer ? (
+                // Premium is optional, so a paywall that can't load never
+                // blocks creating an account.
+                <AppButton
+                  label="Continue without Premium"
+                  variant="ghost"
+                  size="md"
+                  onPress={() => continueToAccount()}
+                  style={styles.retryButton}
+                  textStyle={styles.retryButtonText}
+                />
+              ) : null}
+            </View>
+          ) : viewState.status === "paywall_dismissed" ? (
+            <View style={styles.errorState}>
+              <AppButton
+                label={REOPEN_PAYWALL_LABEL}
+                variant="primary"
+                size="md"
+                onPress={handleOpenPaywall}
+                style={styles.retryButton}
+                textStyle={styles.retryButtonText}
+              />
+              {returnsToApp ? (
+                // SUPPRO's free features don't need a purchase, so declining
+                // always returns to the app.
+                <AppButton
+                  label="Not now"
+                  variant="ghost"
+                  size="md"
+                  onPress={() => {
+                    const action = resolveBackNavigationAction({
+                      canGoBack: router.canGoBack(),
+                      fallbackHref: "/",
+                    });
+                    if (action.type === "back") router.back();
+                    else router.replace(action.href);
+                  }}
+                  style={styles.retryButton}
+                  textStyle={styles.retryButtonText}
+                />
+              ) : null}
+            </View>
+          ) : (
+            <View style={styles.loadingState}>
+              <ActivityIndicator size="small" />
+            </View>
+          )}
+        </View>
+      </BackdropScreen>
+      {isOnboardingOffer ? (
+        // Also while the offer loads or can't be shown.
+        <OnboardingOfferCloseButton onPress={() => continueToAccount()} />
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  fill: {
+    flex: 1,
+  },
   embeddedPaywallScreen: {
     flex: 1,
     backgroundColor: appTheme.colors.surface,
+  },
+  closeButton: {
+    position: "absolute",
+    right: 16,
+    zIndex: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.92)",
+    borderWidth: 1,
+    borderColor: "rgba(20,20,20,0.08)",
+    shadowColor: "#141414",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  closeButtonPressed: {
+    opacity: 0.7,
   },
   screen: {
     flex: 1,

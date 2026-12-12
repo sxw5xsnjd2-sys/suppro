@@ -2,22 +2,34 @@ import { useEffect } from "react";
 import { BackHandler } from "react-native";
 import { Redirect, Stack, useLocalSearchParams } from "expo-router";
 import { IS_APPLE_HEALTH_SUPPORTED_PLATFORM } from "@/features/health/platform";
+import { IS_SUPPLEMENT_REMINDERS_SUPPORTED } from "@/features/reminders/supplementReminders";
 import QuestionnaireScreen from "@src/features/onboarding/QuestionnaireScreen";
 
 // Short onboarding steps (see getOnboardingGateState in src/lib/onboarding.js):
 //   (no step)      the slides explaining SUPPRO and the educational notice
+//   paywall        origin=onboarding: the Premium offer before Create account.
+//                  Purchasing is optional; closing it continues to sign-up.
 //   profile        name, age, username and an optional photo (signed in)
-//   apple-health   optional Apple Health connection (iOS, signed in)
+//   apple-health   optional Apple Health connection (iOS, new accounts)
+//   notifications  optional reminders (iOS and Android, new accounts)
 // step=paywall&origin=app is the in-app paywall fallback for builds without
-// the native paywall UI. Former steps (rating, referral source, book offer,
-// the purchase step and account) are retired: links to them go to the root,
-// where the gate sends the member to whichever step applies.
+// the native paywall UI; closing it returns to the screen underneath. Former
+// steps (rating, referral source, book offer and account) are retired: links
+// to them go to the root, where the gate sends the member to whichever step
+// applies.
 
 function OnboardingPaywallStep() {
   const OnboardingPaywallScreen =
     require("@src/features/onboarding/OnboardingPaywallScreen").default;
 
   return <OnboardingPaywallScreen />;
+}
+
+function OnboardingNotificationsStep() {
+  const OnboardingNotificationsScreen =
+    require("@src/features/onboarding/OnboardingNotificationsScreen").default;
+
+  return <OnboardingNotificationsScreen />;
 }
 
 function OnboardingProfileStep() {
@@ -37,7 +49,11 @@ export default function OnboardingScreen() {
   const mode = modeParam === "retake" ? "retake" : "first_run";
   const isStrictFirstRun = mode === "first_run";
   const locksHardwareBack =
-    isStrictFirstRun && (stepParam === "profile" || stepParam === "apple-health");
+    isStrictFirstRun &&
+    (stepParam === "profile" ||
+      stepParam === "apple-health" ||
+      stepParam === "notifications" ||
+      (stepParam === "paywall" && originParam === "onboarding"));
 
   useEffect(() => {
     if (!locksHardwareBack) return undefined;
@@ -58,7 +74,10 @@ export default function OnboardingScreen() {
     />
   );
 
-  if (stepParam === "paywall" && originParam === "app") {
+  if (
+    stepParam === "paywall" &&
+    (originParam === "app" || originParam === "onboarding")
+  ) {
     return (
       <>
         {screenOptions}
@@ -84,6 +103,15 @@ export default function OnboardingScreen() {
       <>
         {screenOptions}
         <OnboardingAppleHealthScreen />
+      </>
+    );
+  }
+
+  if (stepParam === "notifications" && IS_SUPPLEMENT_REMINDERS_SUPPORTED) {
+    return (
+      <>
+        {screenOptions}
+        <OnboardingNotificationsStep />
       </>
     );
   }

@@ -10,16 +10,24 @@
 //            Facts). Only reachable with admission for the same barcode. A
 //            product with label text is a successful scan, finalised here.
 //   complete the app found usable results another way (DSLD match).
+//   recover  the app is about to add a product the scan didn't find. The
+//            server checks the miss itself (catalogue, then providers) and,
+//            if it's genuine, converts the reservation into a free recovery.
 //   release  the scan failed or was abandoned; the reserved scan is returned.
 // Retries with the same operation id never charge twice, and an operation id
 // is bound to one barcode. Photo rescue of the same product continues the
-// same operation in scan-supplement-photos.
+// same operation in scan-supplement-photos: free when it is a recovery,
+// otherwise the reserved scan is charged when the photos succeed.
+//
+// A lookup that finds nothing (or a product without label text) grants the
+// recovery straight away, so "recover" is usually an idempotent check.
 
 import {
   ACCESS_ERROR_CODES,
   buildBarcodeResourceKey,
   interpretScanAdmission,
   normalizeOperationId,
+  normalizeRecoveryAllowance,
 } from "./access-policy.js"
 import {
   buildBarcodeLookupCandidates,
@@ -32,6 +40,7 @@ export const SCAN_BARCODE_ACTIONS = Object.freeze({
   BEGIN: "begin",
   LOOKUP: "lookup",
   COMPLETE: "complete",
+  RECOVER: "recover",
   RELEASE: "release",
 })
 
@@ -98,6 +107,7 @@ export function createScanBarcodeHandler({
   admit,
   finalize,
   release,
+  grantRecovery,
   findCatalogProduct,
   lookupProviders,
   corsHeaders = {},
@@ -129,6 +139,46 @@ export function createScanBarcodeHandler({
       status: status === "not_found" ? "operation_closed" : status,
     })
     return jsonResponse(interpreted.body, interpreted.status ?? 409)
+  }
+
+  // Converts an open reservation into a free recovery once the server has
+  // confirmed the miss. Returns the response fields for the app.
+  async function grantConfirmedRecovery({ userId, params, reason }) {
+    const granted = await grantRecovery({
+      userId,
+      operationId: params.operationId,
+      resourceKey: params.resourceKey,
+      reason,
+    })
+    const status = trimString(granted?.status)
+    const recoveries = normalizeRecoveryAllowance(granted?.recoveries)
+    // At the monthly limit the database has already released the held scan,
+    // so the usage returned is the allowance as it was before this scan.
+    if (status === "recovery" || status === "recovery_limit") {
+      return { status, recoveries, usage: granted?.usage ?? null }
+    }
+    if (status === "already_succeeded") return { status: "succeeded" }
+    return {
+      rejected: interpretScanAdmission({
+        status: status === "operation_conflict" ? "operation_conflict" : "operation_closed",
+      }),
+    }
+  }
+
+  // Best effort during a lookup: the app asks again with "recover" if this
+  // fails, so a database hiccup never fails the lookup itself.
+  async function tryGrantRecoveryAfterLookup({ userId, params, reason }) {
+    try {
+      const catalog = await findCatalogProduct(
+        buildBarcodeLookupCandidates(params.barcode)
+      )
+      if (catalog?.hasIngredients) return null
+      const granted = await grantConfirmedRecovery({ userId, params, reason })
+      return granted.rejected ? null : granted
+    } catch (error) {
+      logger.error("[scan-barcode] recovery grant failed", error?.message)
+      return null
+    }
   }
 
   return async function handleScanBarcodeRequest(req) {
@@ -242,6 +292,48 @@ export function createScanBarcodeHandler({
         })
       }
 
+      if (action === SCAN_BARCODE_ACTIONS.RECOVER) {
+        if (decision.recovery) {
+          return jsonResponse({ status: "recovery", usage })
+        }
+        if (!metered) {
+          // Premium isn't metered; a scan that already succeeded has nothing
+          // to recover (improving it with photos is free anyway).
+          return jsonResponse({ status: alreadySucceeded ? "succeeded" : "unmetered", usage })
+        }
+        const catalog = await findCatalogProduct(
+          buildBarcodeLookupCandidates(params.barcode)
+        )
+        if (catalog?.hasIngredients) {
+          return jsonResponse({ status: "not_eligible", reason: "catalog_product", usage })
+        }
+        const outcome = await lookupProviders({
+          barcode: params.barcode,
+          barcodeType: params.barcodeType,
+          purpose: "product",
+        })
+        if (outcome?.status === "found" && hasUsableLabelText(outcome.product)) {
+          return jsonResponse({ status: "not_eligible", reason: "provider_product", usage })
+        }
+        if (outcome?.status !== "found" && outcome?.status !== "not_found") {
+          // An outage can't confirm a miss; the reservation stays as it was.
+          return failure(
+            "We couldn't finish checking product databases. Please try again.",
+            503,
+            "provider_unavailable"
+          )
+        }
+        const granted = await grantConfirmedRecovery({
+          userId,
+          params,
+          reason: outcome.status === "found" ? "no_label_text" : "not_found",
+        })
+        if (granted.rejected) {
+          return jsonResponse(granted.rejected.body, granted.rejected.status ?? 409)
+        }
+        return jsonResponse({ ...granted, usage: granted.usage ?? usage })
+      }
+
       if (action === SCAN_BARCODE_ACTIONS.COMPLETE) {
         if (metered && !alreadySucceeded) {
           const rejected = await finalizeOrReject({
@@ -289,15 +381,34 @@ export function createScanBarcodeHandler({
           })
           if (rejected) return rejected
         }
+        const recovery =
+          metered && params.purpose === "product" && !hasUsableLabelText(outcome.product)
+            ? await tryGrantRecoveryAfterLookup({ userId, params, reason: "no_label_text" })
+            : null
         return jsonResponse({
           status: "found",
           provider: outcome.provider,
           product: outcome.product,
-          usage,
+          ...(recovery
+            ? { recovery: recovery.status, recoveries: recovery.recoveries }
+            : {}),
+          usage: recovery?.usage ?? usage,
         })
       }
       if (outcome?.status === "not_found") {
-        return jsonResponse({ status: "not_found", usage })
+        const recovery =
+          metered && params.purpose === "product"
+            ? await tryGrantRecoveryAfterLookup({ userId, params, reason: "not_found" })
+            : null
+        return jsonResponse({
+          status: "not_found",
+          ...(recovery
+            ? { recovery: recovery.status, recoveries: recovery.recoveries }
+            : decision.recovery
+              ? { recovery: "recovery" }
+              : {}),
+          usage: recovery?.usage ?? usage,
+        })
       }
       return failure(
         "We couldn't finish checking product databases. Please try again.",

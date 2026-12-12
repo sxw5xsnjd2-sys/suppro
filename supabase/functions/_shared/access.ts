@@ -4,6 +4,9 @@ import {
   FREE_MONTHLY_LIMITS,
   isEntitlementCacheFresh,
   resolveTierDecision,
+  SCAN_RECOVERY_MAX_ATTEMPTS,
+  SCAN_RECOVERY_MONTHLY_LIMIT,
+  SCAN_RECOVERY_TTL_SECONDS,
   temporarilyUnavailable,
   TIERS,
 } from "./access-policy.js";
@@ -143,6 +146,46 @@ export function releaseMonthlyUsage(adminSupabase: any, {
   return callUsageRpc(adminSupabase, "release_monthly_usage", {
     p_user_id: userId,
     p_operation_id: operationId,
+  });
+}
+
+// Only scan-barcode calls this, after confirming the product is missing.
+export function grantScanRecovery(adminSupabase: any, {
+  userId,
+  operationId,
+  resourceKey,
+  reason,
+}: {
+  userId: string;
+  operationId: string;
+  resourceKey: string;
+  reason: "not_found" | "no_label_text";
+}) {
+  return callUsageRpc(adminSupabase, "grant_scan_recovery", {
+    p_user_id: userId,
+    p_operation_id: operationId,
+    p_resource_key: resourceKey,
+    p_reason: reason,
+    p_monthly_limit: SCAN_RECOVERY_MONTHLY_LIMIT,
+    p_scan_limit: FREE_MONTHLY_LIMITS.scan,
+    p_ttl_seconds: SCAN_RECOVERY_TTL_SECONDS,
+  });
+}
+
+export function recordScanRecoveryAttempt(adminSupabase: any, {
+  userId,
+  operationId,
+  resourceKey,
+}: {
+  userId: string;
+  operationId: string;
+  resourceKey: string;
+}) {
+  return callUsageRpc(adminSupabase, "record_scan_recovery_attempt", {
+    p_user_id: userId,
+    p_operation_id: operationId,
+    p_resource_key: resourceKey,
+    p_max_attempts: SCAN_RECOVERY_MAX_ATTEMPTS,
   });
 }
 

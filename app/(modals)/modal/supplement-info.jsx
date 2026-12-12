@@ -98,6 +98,12 @@ import {
   createLatencyStartMarker,
   createLatencyTraceId,
 } from "@src/lib/latencyTelemetry";
+import { resolveDoseStatusDisplay } from "@/features/supplements/doseAssessmentAccess";
+import { startTapTiming } from "@src/lib/tapTiming";
+import {
+  describeProductAddition,
+  PRODUCT_ADDITION_KINDS,
+} from "@/features/subscriptions/featureAccess";
 
 const DOSE_BAND_PILL_COLORS = {
   optimal: {
@@ -233,8 +239,7 @@ const EVIDENCE_GAUGE_PATH = `M ${
 } ${EVIDENCE_GAUGE_CENTER_Y}`;
 const ReanimatedGaugePath = Reanimated.createAnimatedComponent(Path);
 const ReanimatedGaugeCircle = Reanimated.createAnimatedComponent(Circle);
-const ReanimatedScoreTextInput =
-  Reanimated.createAnimatedComponent(TextInput);
+const ReanimatedScoreTextInput = Reanimated.createAnimatedComponent(TextInput);
 
 function logScoreAnimationCompleted(scanRequestId, animationKey, score) {
   logScanTiming(scanRequestId, "score_animation_completed", {
@@ -471,12 +476,8 @@ function EvidenceRatingGauge({ progressValue, toneScore }) {
     const theta = Math.PI - Math.PI * gaugeProgress;
 
     return {
-      cx:
-        EVIDENCE_GAUGE_CENTER_X +
-        EVIDENCE_GAUGE_RADIUS * Math.cos(theta),
-      cy:
-        EVIDENCE_GAUGE_CENTER_Y -
-        EVIDENCE_GAUGE_RADIUS * Math.sin(theta),
+      cx: EVIDENCE_GAUGE_CENTER_X + EVIDENCE_GAUGE_RADIUS * Math.cos(theta),
+      cy: EVIDENCE_GAUGE_CENTER_Y - EVIDENCE_GAUGE_RADIUS * Math.sin(theta),
     };
   }, [finalScore]);
 
@@ -666,10 +667,7 @@ function EvidenceScorePill({ progressValue, toneScore }) {
 function ActiveIngredientSummaryHeader({ progressValue, toneScore }) {
   return (
     <View style={styles.activeIngredientSummaryHeader}>
-      <EvidenceScorePill
-        progressValue={progressValue}
-        toneScore={toneScore}
-      />
+      <EvidenceScorePill progressValue={progressValue} toneScore={toneScore} />
     </View>
   );
 }
@@ -712,9 +710,7 @@ function ProductBenefitScoreBar({ productBenefitScore, dimmed = false }) {
             style={[
               styles.rankingBarFill,
               {
-                backgroundColor: dimmed
-                  ? "rgba(52,199,89,0.82)"
-                  : fillColor,
+                backgroundColor: dimmed ? "rgba(52,199,89,0.82)" : fillColor,
               },
               { width: `${progress * 100}%` },
             ]}
@@ -1205,6 +1201,8 @@ export default function SupplementInfoModal() {
     isResolved,
     openSubscriptionPaywall,
     requireSubscriptionAccess,
+    runWithSubscriptionAccess,
+    scanAccess,
   } = useSubscriptionAccess();
   const params = useLocalSearchParams();
   const insets = useSafeAreaInsets();
@@ -1216,6 +1214,7 @@ export default function SupplementInfoModal() {
   const requestedScanSessionId = normalizeIntegerParam(params.scanSessionId);
   const requestedScanRequestId = normalizeParam(params.scanRequestId);
   const scannerStatus = useScannerStore((state) => state.status);
+  const scanRecovery = useScannerStore((state) => state.recovery);
   const scannerScanSessionId = useScannerStore((state) => state.scanSessionId);
   const scannerError = useScannerStore((state) => state.error);
   const scannerPhotoRescueRevision = useScannerStore(
@@ -1308,11 +1307,7 @@ export default function SupplementInfoModal() {
     logScanTiming(requestedScanRequestId, "result_screen_mounted", {
       scanSessionId: effectiveScanSessionId,
     });
-  }, [
-    effectiveScanSessionId,
-    isLiveScanSource,
-    requestedScanRequestId,
-  ]);
+  }, [effectiveScanSessionId, isLiveScanSource, requestedScanRequestId]);
 
   // Product details are free: identity, label, overall score and safety
   // information. Detailed evidence (benefits, study summaries, references) is
@@ -1340,8 +1335,7 @@ export default function SupplementInfoModal() {
     }
 
     const isRepeatedLiveHydration =
-      isLiveScanSource &&
-      displayedHydrationKeyRef.current === liveHydrationKey;
+      isLiveScanSource && displayedHydrationKeyRef.current === liveHydrationKey;
     if (!isRepeatedLiveHydration) {
       setLoaded(false);
       setOpenBenefitId(null);
@@ -1785,8 +1779,8 @@ export default function SupplementInfoModal() {
     isScanFailure && data?.scanFailureStatus === "no_ingredients";
   const hasIncompleteDetailsWarning = Boolean(
     data?.scanDetailsIncomplete ||
-      data?.verificationStatus === "go_upc_unverified" ||
-      data?.verification_status === "go_upc_unverified",
+    data?.verificationStatus === "go_upc_unverified" ||
+    data?.verification_status === "go_upc_unverified",
   );
   const shouldShowProvisionalDataWarning =
     data?.searchResolutionIncomplete === true ||
@@ -1857,12 +1851,9 @@ export default function SupplementInfoModal() {
         originalDoseText:
           String(ingredient?.normalizedDose?.dosageOriginalText ?? "").trim() ||
           null,
-        parsedCoefficient:
-          ingredient?.normalizedDose?.cfuCoefficient ?? null,
-        multiplierToken:
-          ingredient?.normalizedDose?.cfuMultiplierToken ?? null,
-        multiplierValue:
-          ingredient?.normalizedDose?.cfuMultiplierValue ?? null,
+        parsedCoefficient: ingredient?.normalizedDose?.cfuCoefficient ?? null,
+        multiplierToken: ingredient?.normalizedDose?.cfuMultiplierToken ?? null,
+        multiplierValue: ingredient?.normalizedDose?.cfuMultiplierValue ?? null,
         finalNumericCfuValue:
           ingredient?.normalizedDose?.unit === "CFU"
             ? ingredient.normalizedDose.value
@@ -2207,6 +2198,20 @@ export default function SupplementInfoModal() {
       return;
     }
 
+    // This month's free additions are used up: say so instead of opening the
+    // camera. The server already released the scan uncharged.
+    const productAddition = describeProductAddition({
+      recovery: scanRecovery,
+      scanAccess,
+    });
+    if (productAddition.kind === PRODUCT_ADDITION_KINDS.LIMIT_REACHED) {
+      Alert.alert("Monthly limit for adding products", productAddition.message, [
+        { text: "OK", style: "cancel" },
+        { text: "See SUPPRO Premium", onPress: () => openSubscriptionPaywall() },
+      ]);
+      return;
+    }
+
     router.push({
       pathname: "/photo-rescue",
       params: {
@@ -2218,11 +2223,10 @@ export default function SupplementInfoModal() {
     });
   };
 
-  const handleFavourite = async () => {
-    if (!requireSubscriptionAccess("favourites")) {
-      return;
-    }
+  const handleFavourite = () =>
+    runWithSubscriptionAccess("favourites", toggleFavourite);
 
+  const toggleFavourite = async () => {
     if (!canFavourite) {
       return;
     }
@@ -2367,13 +2371,7 @@ export default function SupplementInfoModal() {
     return () => {
       active = false;
     };
-  }, [
-    data,
-    loaded,
-    productId,
-    productImageUrl,
-    shouldShowProductImage,
-  ]);
+  }, [data, loaded, productId, productImageUrl, shouldShowProductImage]);
 
   if (loaded && isProductNotRecognizedFailure) {
     return (
@@ -2888,17 +2886,15 @@ export default function SupplementInfoModal() {
                               current === benefit.id ? null : benefit.id,
                             );
                           }}
-                          onBenefitPress={() => {
-                            if (!requireSubscriptionAccess("benefit_ranking")) {
-                              return;
-                            }
-
-                            setIsBenefitScoreTooltipOpen(false);
-                            router.push({
-                              pathname: "/benefit-ranking",
-                              params: { label: benefit.label },
-                            });
-                          }}
+                          onBenefitPress={() =>
+                            runWithSubscriptionAccess("benefit_ranking", () => {
+                              setIsBenefitScoreTooltipOpen(false);
+                              router.push({
+                                pathname: "/benefit-ranking",
+                                params: { label: benefit.label },
+                              });
+                            })
+                          }
                         />
                       ) : (
                         <BenefitRow
@@ -2920,17 +2916,15 @@ export default function SupplementInfoModal() {
                               current === benefit.id ? null : benefit.id,
                             );
                           }}
-                          onBenefitPress={() => {
-                            if (!requireSubscriptionAccess("benefit_ranking")) {
-                              return;
-                            }
-
-                            setIsBenefitScoreTooltipOpen(false);
-                            router.push({
-                              pathname: "/benefit-ranking",
-                              params: { label: benefit.label },
-                            });
-                          }}
+                          onBenefitPress={() =>
+                            runWithSubscriptionAccess("benefit_ranking", () => {
+                              setIsBenefitScoreTooltipOpen(false);
+                              router.push({
+                                pathname: "/benefit-ranking",
+                                params: { label: benefit.label },
+                              });
+                            })
+                          }
                         />
                       );
                     })}
@@ -2992,7 +2986,7 @@ export default function SupplementInfoModal() {
               ) : !hasActiveAccess ? (
                 <PremiumLockedCard
                   title="Research evidence"
-                  body="Benefit scores, study summaries and references are part of SUPPRO Premium. The overall score stays free."
+                  body="Access benefit scores, study summaries and references with SUPPRO premium"
                   actionLabel="Unlock with Premium"
                   onOpenPremium={() => openSubscriptionPaywall()}
                 />
@@ -3019,9 +3013,17 @@ export default function SupplementInfoModal() {
                         const dosageDisplay = String(
                           item?.dosePresentation?.displayText ?? "",
                         ).trim();
-                        const doseStatusLabel = String(
-                          item?.dosePresentation?.statusLabel ?? "",
-                        ).trim();
+                        // Dose-adequacy assessments are Premium; the label
+                        // amount above and neutral statuses stay free.
+                        const doseStatusDisplay = resolveDoseStatusDisplay({
+                          ingredient: item,
+                          hasActiveAccess,
+                        });
+                        const doseStatusLabel =
+                          doseStatusDisplay.kind === "status" ||
+                          doseStatusDisplay.kind === "assessment"
+                            ? doseStatusDisplay.label
+                            : "";
                         const canOpenIngredient = Boolean(item?.catalogId);
 
                         return (
@@ -3059,6 +3061,34 @@ export default function SupplementInfoModal() {
                                   </Text>
                                 ) : null}
                               </View>
+                              {doseStatusDisplay.kind === "locked" ? (
+                                <View style={styles.doseStatusBlock}>
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Dose check is part of SUPPRO Premium"
+                                    accessibilityHint="Opens SUPPRO Premium"
+                                    hitSlop={8}
+                                    onPress={() => {
+                                      startTapTiming("premium:dose-check");
+                                      openSubscriptionPaywall();
+                                    }}
+                                    style={({ pressed }) => [
+                                      styles.doseStatusPill,
+                                      pressed && styles.doseStatusPillPressed,
+                                    ]}
+                                  >
+                                    <Ionicons
+                                      name="lock-closed"
+                                      size={11}
+                                      color={appTheme.colors.textSecondary}
+                                      style={styles.doseStatusWarningIcon}
+                                    />
+                                    <Text style={styles.doseStatusPillText}>
+                                      Dose check · Premium
+                                    </Text>
+                                  </Pressable>
+                                </View>
+                              ) : null}
                               {doseStatusLabel
                                 ? (() => {
                                     const tooltipKey = `${

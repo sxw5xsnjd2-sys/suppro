@@ -32,11 +32,13 @@ import {
   usePublicStackState,
 } from "@/features/stacks/publicStack";
 import {
+  canShareStack,
   formatPublicUsername,
   formatUsernameChangeDate,
   getPublicProfileErrorMessage,
   getUsernameChangeAvailableAt,
   COMMUNITY_TERMS_VERSION,
+  getMakeProfilePrivatePatch,
   getUsernameError,
   hasAcceptedCommunityTerms,
   isPublicVisibility,
@@ -194,6 +196,7 @@ export default function ProfilePrivacyScreen() {
     try {
       const nextProfile = await updatePublicProfile(accountId, patch);
       await applyPublicProfile(nextProfile);
+      return nextProfile;
     } catch (error) {
       setFormError(
         getPublicProfileErrorMessage(
@@ -201,21 +204,18 @@ export default function ProfilePrivacyScreen() {
           "Couldn't update your privacy settings. Please try again."
         )
       );
+      return null;
     } finally {
       setUpdatingVisibility(false);
     }
   };
 
-  const handleProfileVisibilityChange = (makePublic) => {
-    if (!makePublic) {
-      updateVisibility({ profile_visibility: VISIBILITY.PRIVATE });
-      return;
-    }
-
+  // Asks before making the profile public; never done without this choice.
+  const confirmMakeProfilePublic = ({ title, intro = "", actionLabel, onDone }) => {
     const needsTerms = !hasAcceptedCommunityTerms(profile);
     Alert.alert(
-      "Make your profile public?",
-      `Premium members will be able to find your username in Discover People. Your real name, email and health details are never shown.${
+      title,
+      `${intro}Premium members will be able to find your username in Discover People. Your real name, email and health details are never shown.${
         needsTerms
           ? "\n\nBy continuing, you agree to the SUPPRO Community Guidelines."
           : ""
@@ -226,16 +226,47 @@ export default function ProfilePrivacyScreen() {
           ? [{ text: "Read guidelines", onPress: () => router.push(ME_ROUTES.COMMUNITY) }]
           : []),
         {
-          text: needsTerms ? "Agree and make public" : "Make public",
-          onPress: () =>
-            updateVisibility(
+          text: needsTerms ? `Agree and ${actionLabel.toLowerCase()}` : actionLabel,
+          onPress: async () => {
+            const updated = await updateVisibility(
               withCommunityTermsAcceptance(profile, {
                 profile_visibility: VISIBILITY.PUBLIC,
               })
-            ),
+            );
+            if (updated) onDone?.();
+          },
         },
       ]
     );
+  };
+
+  const handleProfileVisibilityChange = (makePublic) => {
+    if (!makePublic) {
+      if (!isPublicVisibility(profile?.stack_visibility)) {
+        updateVisibility({ profile_visibility: VISIBILITY.PRIVATE });
+        return;
+      }
+      // A private profile can't share a Stack, so both go private together.
+      Alert.alert(
+        "Make your profile private?",
+        "Your Stack will stop being shared as well. Links you've shared and anyone viewing your Stack right now will lose access.",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Make private",
+            style: "destructive",
+            onPress: () =>
+              updateVisibility(getMakeProfilePrivatePatch(profile)),
+          },
+        ]
+      );
+      return;
+    }
+
+    confirmMakeProfilePublic({
+      title: "Make your profile public?",
+      actionLabel: "Make public",
+    });
   };
 
   const acceptCommunityTerms = () => {
@@ -257,6 +288,19 @@ export default function ProfilePrivacyScreen() {
   const handleStackVisibilityChange = (makePublic) => {
     if (!makePublic) {
       updateVisibility({ stack_visibility: VISIBILITY.PRIVATE });
+      return;
+    }
+
+    // A shared Stack lives on the public profile, so a private profile is
+    // made public first, but only if the member chooses to.
+    if (!canShareStack(profile)) {
+      confirmMakeProfilePublic({
+        title: "Your profile needs to be public",
+        intro:
+          "Your Stack is shared on your public profile, so your profile must be public before you can share it.\n\n",
+        actionLabel: "Make profile public",
+        onDone: () => router.push(ME_ROUTES.STACK),
+      });
       return;
     }
 
@@ -375,9 +419,13 @@ export default function ProfilePrivacyScreen() {
               />
               <VisibilityRow
                 label="Public Stack"
-                detail="Shares your active supplements with their names, brands, images and evidence scores. You'll see a preview first."
+                detail={
+                  isPublicVisibility(profile.profile_visibility)
+                    ? "Shares your active supplements with their names, brands, images and evidence scores. You'll see a preview first. Your profile can stay public with a private Stack."
+                    : "Needs a public profile. Shares your active supplements with their names, brands, images and evidence scores, after a preview."
+                }
                 icon="layers-outline"
-                value={isPublicVisibility(profile.stack_visibility)}
+                value={canShareStack(profile) && isPublicVisibility(profile.stack_visibility)}
                 onValueChange={handleStackVisibilityChange}
                 disabled={busy}
                 showBorder

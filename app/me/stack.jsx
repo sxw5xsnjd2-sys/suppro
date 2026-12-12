@@ -27,12 +27,12 @@ import {
   getLocalDateKey,
   getPublicProfileErrorMessage,
   getPublicStackSignature,
+  getPublishStackPatch,
   hasAcceptedCommunityTerms,
   isPublicVisibility,
   normalizePublicStackItems,
   STACK_VISIBILITY_STATES,
   VISIBILITY,
-  withCommunityTermsAcceptance,
 } from "@/features/stacks/stackPolicy";
 import { useSupplementsStore } from "@/features/supplements/store";
 import { ME_ROUTES } from "@src/lib/routeCompatibility";
@@ -63,8 +63,11 @@ export default function MyStackScreen() {
   const [updating, setUpdating] = useState(false);
   const [actionError, setActionError] = useState("");
   const visibility = describeStackVisibility(profile);
-  const stackIsPublic = isPublicVisibility(profile?.stack_visibility);
   const profileIsPublic = isPublicVisibility(profile?.profile_visibility);
+  // Shared only while the profile is public too (older records could have a
+  // "public" Stack on a private profile, which nobody could see).
+  const stackIsPublic =
+    profileIsPublic && isPublicVisibility(profile?.stack_visibility);
 
   useEffect(() => {
     let active = true;
@@ -96,19 +99,18 @@ export default function MyStackScreen() {
   const previewLoading = preview.signature !== inputSignature;
   const itemCount = previewLoading ? stackInput.length : preview.items.length;
 
-  const setStackVisibility = async (nextVisibility) => {
+  const setStackVisibility = async (nextVisibility, { makeProfilePublic = false } = {}) => {
     if (!accountId || updating) return;
+    const patch =
+      nextVisibility === VISIBILITY.PUBLIC
+        ? getPublishStackPatch(profile, { makeProfilePublic })
+        : { stack_visibility: nextVisibility };
+    if (!patch) return;
     setUpdating(true);
     setActionError("");
 
     try {
-      const patch = { stack_visibility: nextVisibility };
-      const nextProfile = await updatePublicProfile(
-        accountId,
-        nextVisibility === VISIBILITY.PUBLIC
-          ? withCommunityTermsAcceptance(profile, patch)
-          : patch
-      );
+      const nextProfile = await updatePublicProfile(accountId, patch);
       // Applying a public setting uploads the Stack straight away.
       const result = await applyPublicProfile(nextProfile);
 
@@ -132,25 +134,32 @@ export default function MyStackScreen() {
   };
 
   const confirmPublish = () => {
-    const hiddenNote = profileIsPublic
-      ? ""
-      : "\n\nYour profile is private, so no one can see your Stack until you make your profile public.";
+    // A shared Stack lives on the public profile. A private profile is only
+    // made public when the member chooses that here.
+    const makesProfilePublic = !profileIsPublic;
+    const profileNote = makesProfilePublic
+      ? "\n\nYour profile is private. Publishing makes your profile public too, so Premium members can find your username in Discover People."
+      : "";
     const needsTerms = !hasAcceptedCommunityTerms(profile);
     const termsNote = needsTerms
       ? "\n\nBy publishing, you agree to the SUPPRO Community Guidelines."
       : "";
+    const publishLabel = makesProfilePublic ? "Make public and publish" : "Publish";
 
     Alert.alert(
-      "Publish your Stack?",
-      `${pluralise(itemCount, "supplement")} will be shared with Premium members, with their names, brands, images and SUPPRO evidence scores, exactly as previewed. ${NEVER_SHARED_COPY}\n\nYour shared Stack follows your Tracker when SUPPRO syncs, so it may not always be current. You can make it private at any time.${hiddenNote}${termsNote}`,
+      makesProfilePublic ? "Make your profile public and publish?" : "Publish your Stack?",
+      `${pluralise(itemCount, "supplement")} will be shared with Premium members, with their names, brands, images and SUPPRO evidence scores, exactly as previewed. ${NEVER_SHARED_COPY}\n\nYour shared Stack follows your Tracker when SUPPRO syncs, so it may not always be current. You can make it private at any time.${profileNote}${termsNote}`,
       [
         { text: "Cancel", style: "cancel" },
         ...(needsTerms
           ? [{ text: "Read guidelines", onPress: () => router.push(ME_ROUTES.COMMUNITY) }]
           : []),
         {
-          text: needsTerms ? "Agree and publish" : "Publish",
-          onPress: () => setStackVisibility(VISIBILITY.PUBLIC),
+          text: needsTerms ? `Agree and ${publishLabel.toLowerCase()}` : publishLabel,
+          onPress: () =>
+            setStackVisibility(VISIBILITY.PUBLIC, {
+              makeProfilePublic: makesProfilePublic,
+            }),
         },
       ]
     );

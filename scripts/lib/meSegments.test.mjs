@@ -79,7 +79,7 @@ test("Profile and Stack stay free while Adherence and Health keep the Premium ga
     /openPremiumRoute\("me_adherence", ME_ROUTES\.ADHERENCE\)/u,
   );
   assert.match(profile, /openPremiumRoute\("me_health", ME_ROUTES\.HEALTH\)/u);
-  assert.match(profile, /if \(!requireSubscriptionAccess\(actionName\)\) return;/u);
+  assert.match(profile, /runWithSubscriptionAccess\(actionName, \(\) => router\.push\(href\)\)/u);
   assert.match(profile, /onPress: \(\) => router\.push\(ME_ROUTES\.STACK\)/u);
   assert.match(profile, /onPress: \(\) => router\.push\(ME_ROUTES\.PRIVACY\)/u);
 

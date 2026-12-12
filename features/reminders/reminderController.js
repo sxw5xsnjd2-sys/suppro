@@ -338,6 +338,17 @@ export function createSupplementReminderController({
     return true;
   }
 
+  // Onboarding offers reminders itself (with a "Not now"). Whatever the member
+  // chooses there counts as the one automatic prompt, so the home screen
+  // doesn't ask again straight afterwards.
+  async function markPermissionPromptHandled() {
+    try {
+      await storage.setItem(REMINDER_PERMISSION_PROMPTED_STORAGE_KEY, "true");
+    } catch (error) {
+      logger.warn("Failed to save reminder prompt flag", error);
+    }
+  }
+
   function maybePromptForPermission() {
     if (!promptInFlight) {
       promptInFlight = runInitialPermissionPrompt()
@@ -367,6 +378,7 @@ export function createSupplementReminderController({
     setEnabled,
     refreshPermission,
     requestPermission,
+    markPermissionPromptHandled,
     maybePromptForPermission,
     requestSync,
   };

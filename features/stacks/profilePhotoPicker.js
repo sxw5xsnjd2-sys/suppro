@@ -3,21 +3,40 @@ import {
   createProfilePhotoError,
   getBase64ByteLength,
   getCentredSquareCrop,
+  isNearlySquare,
   PROFILE_PHOTO_ERROR_KINDS,
   PROFILE_PHOTO_MAX_UPLOAD_BYTES,
   PROFILE_PHOTO_QUALITIES,
   PROFILE_PHOTO_SIZE,
   validatePickedPhoto,
 } from "@/features/stacks/profilePhotoPolicy";
+import { markTapTiming, startTapTiming } from "@src/lib/tapTiming";
+
+// Loaded on demand so an app binary built before expo-image-picker was added
+// only fails here (with a friendly message), not when the Me tab loads.
+let imagePickerModule = null;
+function loadImagePicker() {
+  imagePickerModule ??= import("expo-image-picker").catch((error) => {
+    imagePickerModule = null;
+    throw error;
+  });
+  return imagePickerModule;
+}
+
+// Screens that offer a photo call this when they open, so the picker's code is
+// ready by the time it's tapped (in development builds Metro sends it on
+// first use, which delayed the first tap).
+export function preloadProfilePhotoPicker() {
+  loadImagePicker().catch(() => {});
+}
 
 // Photo library only (no camera). The system picker runs out of process on
 // iOS 14+ and Android 13+, so it normally needs no permission prompt.
 export async function pickProfilePhoto() {
-  // Loaded on demand so an app binary built before expo-image-picker was added
-  // only fails here (with a friendly message), not when the Me tab loads.
+  startTapTiming("photo:pick");
   let ImagePicker;
   try {
-    ImagePicker = await import("expo-image-picker");
+    ImagePicker = await loadImagePicker();
   } catch (error) {
     throw createProfilePhotoError(PROFILE_PHOTO_ERROR_KINDS.UNAVAILABLE, error?.message);
   }
@@ -41,23 +60,29 @@ export async function pickProfilePhoto() {
   const validation = validatePickedPhoto(asset);
   if (!validation.ok) throw createProfilePhotoError(validation.kind);
 
-  return prepareProfilePhoto(asset.uri);
+  markTapTiming("photo chosen");
+  const prepared = await prepareProfilePhoto(asset.uri, asset);
+  markTapTiming("photo ready");
+  return prepared;
 }
 
 // Centre-crops to a square (the editor may not return an exact square) and
 // re-encodes as a 512 x 512 JPEG, which also drops the original metadata.
-export async function prepareProfilePhoto(uri) {
+// size is the picker's width and height: a (nearly) square photo is resized
+// in one pass; otherwise it's decoded once to measure it for the crop.
+export async function prepareProfilePhoto(uri, size) {
   const context = ImageManipulator.manipulate(uri);
   let original;
   let image;
   try {
-    original = await context.renderAsync();
-    const crop = getCentredSquareCrop(original);
-    if (!crop) throw createProfilePhotoError(PROFILE_PHOTO_ERROR_KINDS.UNSUPPORTED);
+    if (!isNearlySquare(size)) {
+      original = await context.renderAsync();
+      const crop = getCentredSquareCrop(original);
+      if (!crop) throw createProfilePhotoError(PROFILE_PHOTO_ERROR_KINDS.UNSUPPORTED);
+      context.crop(crop);
+    }
 
-    context
-      .crop(crop)
-      .resize({ width: PROFILE_PHOTO_SIZE, height: PROFILE_PHOTO_SIZE });
+    context.resize({ width: PROFILE_PHOTO_SIZE, height: PROFILE_PHOTO_SIZE });
     image = await context.renderAsync();
 
     for (const compress of PROFILE_PHOTO_QUALITIES) {

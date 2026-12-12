@@ -25,6 +25,15 @@ export const ONBOARDING_INTRO_COMPLETED_STORAGE_KEY =
 // The optional Apple Health offer is shown once per account on this device.
 export const ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX =
   "suppro.onboarding.appleHealthOffered.v2";
+// The optional reminder (notification) offer, also once per account.
+export const ONBOARDING_NOTIFICATIONS_OFFERED_KEY_PREFIX =
+  "suppro.onboarding.notificationsOffered.v1";
+// Set when an account is created on this device and cleared when its setup
+// finishes. The optional Apple Health and reminder steps belong to setting up
+// a new account only, so a returning member who logs in never repeats them,
+// and one account's progress can never skip or repeat another's.
+export const ONBOARDING_NEW_ACCOUNT_SETUP_KEY_PREFIX =
+  "suppro.onboarding.newAccountSetup.v1";
 const ACCOUNT_SETUP_COMPLETIONS_TABLE = "account_setup_completions";
 // The supported age policy: SUPPRO is for adults (the former questionnaire
 // offered 18-24 upwards).
@@ -33,10 +42,12 @@ export const MAX_PROFILE_AGE = 120;
 
 export const ONBOARDING_GATE_STATES = Object.freeze({
   NEEDS_INTRO: "needs_intro",
+  NEEDS_PAYWALL: "needs_paywall",
   NEEDS_SIGNUP: "needs_signup",
   NEEDS_LOGIN: "needs_login",
   NEEDS_PROFILE: "needs_profile",
   NEEDS_APPLE_HEALTH: "needs_apple_health",
+  NEEDS_NOTIFICATIONS: "needs_notifications",
   COMPLETE: "complete",
 });
 
@@ -148,10 +159,13 @@ export async function hasCompletedOnboardingAppleHealth() {
   );
 }
 
-export async function hasRequestedOnboardingAppleHealthConnect() {
+// Per account: one account choosing to connect Apple Health must never
+// connect it for another account that signs in on the same device.
+export async function hasRequestedOnboardingAppleHealthConnect(userId) {
+  if (!userId) return false;
   return (
     (await AsyncStorage.getItem(
-      ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY
+      accountScopedKey(ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY, userId)
     )) === "true"
   );
 }
@@ -192,9 +206,10 @@ export async function clearOnboardingAppleHealthComplete() {
   notifyOnboardingGateChange();
 }
 
-export async function markOnboardingAppleHealthConnectRequested() {
+export async function markOnboardingAppleHealthConnectRequested(userId) {
+  if (!userId) return;
   await AsyncStorage.setItem(
-    ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY,
+    accountScopedKey(ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY, userId),
     "true"
   );
 }
@@ -268,26 +283,96 @@ export async function markOnboardingIntroComplete() {
   notifyOnboardingGateChange();
 }
 
-function appleHealthOfferedKey(userId) {
-  return `${ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX}:account:${userId}`;
+function accountScopedKey(prefix, userId) {
+  return `${prefix}:account:${userId}`;
 }
 
-// Members who went through the old onboarding on this device already had the
-// Apple Health step, so they aren't asked again.
+// Only this account's own marker counts. (The former device-wide
+// "appleHealthCompleted" flag outlived deleted accounts, which is why a
+// recreated account never saw the step.)
 export async function hasOfferedOnboardingAppleHealth(userId) {
   if (!userId) return true;
-  const [offered, legacyCompleted] = await Promise.all([
-    AsyncStorage.getItem(appleHealthOfferedKey(userId)),
-    AsyncStorage.getItem(ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY),
-  ]);
-  return offered === "true" || legacyCompleted === "true";
+  return (
+    (await AsyncStorage.getItem(
+      accountScopedKey(ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX, userId)
+    )) === "true"
+  );
 }
 
 export async function markOnboardingAppleHealthOffered(userId) {
   if (userId) {
-    await AsyncStorage.setItem(appleHealthOfferedKey(userId), "true");
+    await AsyncStorage.setItem(
+      accountScopedKey(ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX, userId),
+      "true"
+    );
   }
   notifyOnboardingGateChange();
+}
+
+export async function hasOfferedOnboardingNotifications(userId) {
+  if (!userId) return true;
+  return (
+    (await AsyncStorage.getItem(
+      accountScopedKey(ONBOARDING_NOTIFICATIONS_OFFERED_KEY_PREFIX, userId)
+    )) === "true"
+  );
+}
+
+export async function markOnboardingNotificationsOffered(userId) {
+  if (userId) {
+    await AsyncStorage.setItem(
+      accountScopedKey(ONBOARDING_NOTIFICATIONS_OFFERED_KEY_PREFIX, userId),
+      "true"
+    );
+  }
+  notifyOnboardingGateChange();
+}
+
+// Called from "Create account" before the account's setup is recorded, so the
+// optional setup steps follow sign-up. "Continue with Apple/Google" in create
+// mode can sign in an account that already exists; one that already finished
+// setup is a returning member and isn't marked.
+export async function markNewAccountSetupPending(userId) {
+  if (!userId) return;
+  let alreadySetUp = false;
+  try {
+    alreadySetUp = await hasCompletedAccountSetup(userId);
+  } catch {
+    // Unknown: offering two optional steps is better than skipping them.
+  }
+  if (alreadySetUp) return;
+  await AsyncStorage.setItem(
+    accountScopedKey(ONBOARDING_NEW_ACCOUNT_SETUP_KEY_PREFIX, userId),
+    "pending"
+  );
+}
+
+export async function isNewAccountSetupPending(userId) {
+  if (!userId) return false;
+  return (
+    (await AsyncStorage.getItem(
+      accountScopedKey(ONBOARDING_NEW_ACCOUNT_SETUP_KEY_PREFIX, userId)
+    )) === "pending"
+  );
+}
+
+// Every per-account onboarding marker, for removal when the account is
+// deleted.
+export function getAccountOnboardingStorageKeys(userId) {
+  if (typeof userId !== "string" || !userId.trim()) return [];
+  return [
+    ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX,
+    ONBOARDING_NOTIFICATIONS_OFFERED_KEY_PREFIX,
+    ONBOARDING_NEW_ACCOUNT_SETUP_KEY_PREFIX,
+    ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY,
+  ].map((prefix) => accountScopedKey(prefix, userId.trim()));
+}
+
+async function finishNewAccountSetup(userId) {
+  if (!userId) return;
+  await AsyncStorage.removeItem(
+    accountScopedKey(ONBOARDING_NEW_ACCOUNT_SETUP_KEY_PREFIX, userId)
+  );
 }
 
 export function normalizeProfileAge(value) {
@@ -308,32 +393,44 @@ export function getMissingProfileFields({ profile, publicProfile }) {
   return missing;
 }
 
-// Signed out: the short introduction, then create an account (or log in on a
-// device that has had one). Former questionnaire completion counts as having
-// seen the introduction.
+// Signed out: the short introduction, then the Premium offer (dismissible;
+// purchasing is optional), then create an account. A device that has had an
+// account goes to log in instead. Former questionnaire completion counts as
+// having seen the introduction.
 export function resolveLoggedOutOnboardingGateState({
   signupCompleted = false,
   hasCompletedIntro = false,
   hasCompletedQuestionnaire = false,
+  hasSeenPaywall = false,
 }) {
   if (signupCompleted) return ONBOARDING_GATE_STATES.NEEDS_LOGIN;
   if (hasCompletedIntro || hasCompletedQuestionnaire) {
-    return ONBOARDING_GATE_STATES.NEEDS_SIGNUP;
+    return hasSeenPaywall
+      ? ONBOARDING_GATE_STATES.NEEDS_SIGNUP
+      : ONBOARDING_GATE_STATES.NEEDS_PAYWALL;
   }
   return ONBOARDING_GATE_STATES.NEEDS_INTRO;
 }
 
-// Signed in with a finished account: ask only for missing profile fields, then
-// offer Apple Health once on supported devices. Nothing here involves a
-// purchase.
+// Signed in with a finished account: every account is asked only for missing
+// profile fields. An account created on this device then gets the optional
+// Apple Health (iOS) and reminder offers, once each. Returning members who log
+// in skip both. Nothing here involves a purchase.
 export function resolveSignedInOnboardingGateState({
   missingProfileFields = [],
+  isNewAccountSetup = false,
   requiresAppleHealthStep = false,
   hasOfferedAppleHealth = true,
+  requiresNotificationsStep = false,
+  hasOfferedNotifications = true,
 }) {
   if (missingProfileFields.length > 0) return ONBOARDING_GATE_STATES.NEEDS_PROFILE;
+  if (!isNewAccountSetup) return ONBOARDING_GATE_STATES.COMPLETE;
   if (requiresAppleHealthStep && !hasOfferedAppleHealth) {
     return ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH;
+  }
+  if (requiresNotificationsStep && !hasOfferedNotifications) {
+    return ONBOARDING_GATE_STATES.NEEDS_NOTIFICATIONS;
   }
   return ONBOARDING_GATE_STATES.COMPLETE;
 }
@@ -377,6 +474,7 @@ async function hasCompletedAccountSetup(userId) {
 
 export async function getOnboardingGateState({
   requiresAppleHealthStep = true,
+  requiresNotificationsStep = false,
 } = {}) {
   const { data } = await supabase.auth.getSession();
   const session = data?.session ?? null;
@@ -405,24 +503,40 @@ export async function getOnboardingGateState({
         console.warn("Could not check profile completeness", error?.code ?? error);
       }
 
-      return resolveSignedInOnboardingGateState({
+      const [isNewAccountSetup, hasOfferedAppleHealth, hasOfferedNotifications] =
+        await Promise.all([
+          isNewAccountSetupPending(userId),
+          hasOfferedOnboardingAppleHealth(userId),
+          hasOfferedOnboardingNotifications(userId),
+        ]);
+      const state = resolveSignedInOnboardingGateState({
         missingProfileFields,
+        isNewAccountSetup,
         requiresAppleHealthStep,
-        hasOfferedAppleHealth: await hasOfferedOnboardingAppleHealth(userId),
+        hasOfferedAppleHealth,
+        requiresNotificationsStep,
+        hasOfferedNotifications,
       });
+      if (state === ONBOARDING_GATE_STATES.COMPLETE && isNewAccountSetup) {
+        await finishNewAccountSetup(userId);
+      }
+      return state;
     }
   }
 
-  const [signupCompleted, answers, introCompleted] = await Promise.all([
-    AsyncStorage.getItem(SIGNUP_COMPLETED_STORAGE_KEY),
-    getQuestionnaireAnswers(),
-    hasCompletedOnboardingIntro(),
-  ]);
+  const [signupCompleted, answers, introCompleted, paywallSeen] =
+    await Promise.all([
+      AsyncStorage.getItem(SIGNUP_COMPLETED_STORAGE_KEY),
+      getQuestionnaireAnswers(),
+      hasCompletedOnboardingIntro(),
+      hasCompletedOnboardingPremium(),
+    ]);
 
   return resolveLoggedOutOnboardingGateState({
     signupCompleted: signupCompleted === "true",
     hasCompletedIntro: introCompleted,
     hasCompletedQuestionnaire: Boolean(answers?.completedAt),
+    hasSeenPaywall: paywallSeen,
   });
 }
 

@@ -1,9 +1,11 @@
 import { Stack } from "expo-router";
 import { appTheme } from "@/theme";
+import { tapTimingTransitionListeners } from "@src/lib/tapTiming";
 
 export default function ModalsLayout() {
   return (
     <Stack
+      screenListeners={tapTimingTransitionListeners}
       screenOptions={{
         headerShown: false,
         presentation: "modal",

@@ -13,34 +13,16 @@ import { appTheme, spacing, typography } from "@/theme";
 
 const SWITCH_TRACK_COLORS = { false: "#D9D4CF", true: "#3D8CE8" };
 
+// What the row offers besides the switch: nothing when reminders are off or
+// working, "Allow" before iOS has been asked, "Open settings" once blocked.
 function getReminderStatus({ enabled, permission, permissionLoaded }) {
-  if (!enabled) {
-    return { kind: "off", message: "Reminders are off." };
-  }
-
-  if (!permissionLoaded) {
-    return { kind: "loading", message: "Checking notification access..." };
-  }
-
-  if (permission.status === "granted") {
-    return {
-      kind: "on",
-      message: "You'll get a notification when a supplement is due.",
-    };
-  }
-
+  if (!enabled) return "off";
+  if (!permissionLoaded) return "loading";
+  if (permission.status === "granted") return "on";
   if (permission.status === "undetermined" && permission.canAskAgain) {
-    return {
-      kind: "needs_permission",
-      message: "Allow notifications so SUPPRO can remind you.",
-    };
+    return "needs_permission";
   }
-
-  return {
-    kind: "blocked",
-    message:
-      "Notifications are blocked for SUPPRO. Turn them on in your phone's settings to get reminders.",
-  };
+  return "blocked";
 }
 
 async function openPhoneSettings() {
@@ -49,7 +31,7 @@ async function openPhoneSettings() {
   } catch (_error) {
     Alert.alert(
       "Settings unavailable",
-      "Open your phone's Settings app and allow notifications for SUPPRO."
+      "Open your phone's Settings app and allow notifications for SUPPRO.",
     );
   }
 }
@@ -69,7 +51,6 @@ export function SupplementReminderSettings() {
   const status = getReminderStatus(reminderState);
   const isReady =
     Boolean(reminderState.accountId) && reminderState.preferenceLoaded;
-  const isBlocked = status.kind === "blocked";
 
   const runUpdate = async (task) => {
     setIsUpdating(true);
@@ -81,18 +62,40 @@ export function SupplementReminderSettings() {
   };
 
   return (
-    <View>
-      <View style={styles.row}>
-        <View style={styles.rowCopy}>
-          <View style={styles.iconShell}>
-            <Ionicons
-              name="notifications-outline"
-              size={18}
-              color={appTheme.colors.textStrong}
-            />
-          </View>
-          <Text style={styles.label}>Supplement reminders</Text>
+    <View style={styles.row}>
+      <View style={styles.rowCopy}>
+        <View style={styles.iconShell}>
+          <Ionicons
+            name="notifications-outline"
+            size={18}
+            color={appTheme.colors.textStrong}
+          />
         </View>
+        <Text style={styles.label}>Supplement reminders</Text>
+      </View>
+      {status === "needs_permission" ? (
+        <AppButton
+          label="Allow"
+          variant="overlay"
+          size="sm"
+          onPress={() => runUpdate(requestSupplementReminderPermission)}
+          disabled={isUpdating}
+          accessibilityLabel="Allow notifications for supplement reminders"
+          textStyle={styles.actionButtonText}
+        />
+      ) : null}
+      {status === "blocked" ? (
+        <AppButton
+          label="Open settings"
+          variant="overlay"
+          size="sm"
+          onPress={openPhoneSettings}
+          accessibilityLabel="Notifications are blocked. Open settings"
+          accessibilityHint="Opens SUPPRO in your phone's settings to allow notifications"
+          textStyle={styles.actionButtonText}
+        />
+      ) : null}
+      <View style={styles.switchWrap}>
         <Switch
           accessibilityLabel="Supplement reminders"
           value={reminderState.enabled}
@@ -104,34 +107,6 @@ export function SupplementReminderSettings() {
           thumbColor="#FFFFFF"
           ios_backgroundColor={SWITCH_TRACK_COLORS.false}
         />
-      </View>
-      <View style={styles.statusRow}>
-        <Text
-          style={[styles.statusText, isBlocked && styles.statusTextBlocked]}
-          accessibilityLiveRegion="polite"
-        >
-          {status.message}
-        </Text>
-        {status.kind === "needs_permission" ? (
-          <AppButton
-            label="Allow"
-            variant="overlay"
-            size="sm"
-            onPress={() => runUpdate(requestSupplementReminderPermission)}
-            disabled={isUpdating}
-            textStyle={styles.statusButtonText}
-          />
-        ) : null}
-        {isBlocked ? (
-          <AppButton
-            label="Open settings"
-            variant="overlay"
-            size="sm"
-            onPress={openPhoneSettings}
-            accessibilityHint="Opens SUPPRO in your phone's settings"
-            textStyle={styles.statusButtonText}
-          />
-        ) : null}
       </View>
     </View>
   );
@@ -167,26 +142,13 @@ const styles = StyleSheet.create({
     fontFamily: typography.fontFamily.bodySemiBold,
     color: appTheme.colors.textStrong,
   },
-  statusRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingLeft: spacing.md + 40 + spacing.md,
-    paddingRight: spacing.md,
-    paddingBottom: spacing.md,
-    marginTop: -spacing.xs,
+  // Exo draws its letters a little below the centre of the line, so the
+  // switch is nudged down to sit level with the label (layout unchanged). On
+  // a wrapper: iOS ignores the transform on the native switch itself.
+  switchWrap: {
+    transform: [{ translateY: 0 }],
   },
-  statusText: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
-    fontFamily: typography.fontFamily.body,
-    color: appTheme.colors.textBody,
-  },
-  statusTextBlocked: {
-    color: appTheme.colors.danger,
-  },
-  statusButtonText: {
+  actionButtonText: {
     fontSize: 13,
   },
 });

@@ -282,6 +282,32 @@ export async function isAppleHealthAvailable() {
   });
 }
 
+// HealthKit never reveals whether read access was granted, only whether the
+// permission sheet has been answered on this device: until then every read
+// type reports "not determined". "requested" | "not_requested" |
+// "unavailable" | "unknown".
+export async function getAppleHealthPermissionRequestState() {
+  const appleHealthKit = getAppleHealthKit();
+  if (!appleHealthKit || !(await isAppleHealthAvailable())) {
+    return "unavailable";
+  }
+  if (typeof appleHealthKit.getAuthStatus !== "function") return "unknown";
+
+  return new Promise((resolve) => {
+    appleHealthKit.getAuthStatus(
+      createPermissions(appleHealthKit),
+      (error, results) => {
+        const read = results?.permissions?.read;
+        if (error || !Array.isArray(read) || read.length === 0) {
+          resolve("unknown");
+          return;
+        }
+        resolve(read.some((status) => status !== 0) ? "requested" : "not_requested");
+      }
+    );
+  });
+}
+
 export async function requestAppleHealthPermissions() {
   const appleHealthKit = getAppleHealthKit();
   if (!appleHealthKit) {

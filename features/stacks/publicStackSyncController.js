@@ -4,6 +4,15 @@ import {
   isStackPublishBlockedError,
 } from "@/features/stacks/stackPolicy";
 
+// A Stack is shared only from a public profile; the server refuses to store
+// one for a private profile.
+function isStackShared(profile) {
+  return (
+    isPublicVisibility(profile?.profile_visibility) &&
+    isPublicVisibility(profile?.stack_visibility)
+  );
+}
+
 function normalizeAccountId(accountId) {
   return typeof accountId === "string" && accountId.trim()
     ? accountId.trim()
@@ -59,7 +68,7 @@ export function createPublicStackSyncController({
       const { profile, stackUpdatedAt } =
         await api.fetchOwnPublicStackState(accountId);
       if (state.accountId !== accountId) return;
-      if (!isPublicVisibility(profile?.stack_visibility)) lastPublished = null;
+      if (!isStackShared(profile)) lastPublished = null;
       setState({
         profile: profile ?? null,
         stackUpdatedAt: stackUpdatedAt ?? null,
@@ -74,7 +83,7 @@ export function createPublicStackSyncController({
 
   async function runSync({ force }) {
     const { accountId, profile } = state;
-    if (!accountId || !isPublicVisibility(profile?.stack_visibility)) {
+    if (!accountId || !isStackShared(profile)) {
       return { status: "skipped" };
     }
 
@@ -171,7 +180,7 @@ export function createPublicStackSyncController({
       return Promise.resolve({ status: "skipped" });
     }
 
-    const stackIsPublic = isPublicVisibility(profile.stack_visibility);
+    const stackIsPublic = isStackShared(profile);
     if (!stackIsPublic) lastPublished = null;
     setState({
       profile,

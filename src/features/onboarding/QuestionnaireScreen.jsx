@@ -78,10 +78,13 @@ const STEP_KEYS = [
   "consent",
 ];
 
+// The dismissible Premium offer shown between the slides and Create account.
+const ONBOARDING_PAYWALL_HREF =
+  "/onboarding?mode=first_run&step=paywall&origin=onboarding";
 // First run is the short onboarding: the slides explaining SUPPRO and the
-// educational notice, then the evidence slides (HELPER_STEP_KEYS) and account
-// creation. No questions are asked. The full list above is kept for "Retake
-// questionnaire" in Settings.
+// educational notice, then the evidence slides (HELPER_STEP_KEYS), the Premium
+// offer and account creation. No questions are asked. The full list above is
+// kept for "Retake questionnaire" in Settings.
 const SHORT_INTRO_STEP_KEYS = [
   "landing",
   "insightStacks",
@@ -1318,7 +1321,8 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
       if (draftMode === "first_run") {
         await markOnboardingIntroComplete();
         await clearOnboardingDraft();
-        router.replace("/login?mode=create");
+        // The Premium offer comes next; closing it continues to Create account.
+        router.replace(ONBOARDING_PAYWALL_HREF);
         return;
       }
       if (standalone) {

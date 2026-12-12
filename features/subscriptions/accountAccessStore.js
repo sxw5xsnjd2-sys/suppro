@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { invokeAccountFunction } from "@src/lib/invokeAccountFunction";
+import { countTapTimingEvent } from "@src/lib/tapTiming";
 
 // The signed-in member's server-verified tier and free monthly allowances.
 // Kept in memory only and tied to one account id, so a previous account's
@@ -45,6 +46,7 @@ export const useAccountAccessStore = create((set, get) => ({
     const request = (async () => {
       if (get().status !== "ready") set({ status: "loading" });
       try {
+        countTapTimingEvent("accountAccessRequests");
         const access = await invokeAccountFunction(
           ACCOUNT_ACCESS_FUNCTION,
           refreshEntitlement ? { refresh: true } : {},

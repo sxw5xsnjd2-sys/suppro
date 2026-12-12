@@ -96,6 +96,16 @@ export function getCentredSquareCrop({ width, height }) {
   };
 }
 
+// The picker's editor (aspect 1:1) returns a square, or within a pixel or
+// two of one. Such a photo is resized straight to 512 x 512 without decoding
+// it first just to measure it; a square's size doesn't depend on rotation.
+export function isNearlySquare({ width, height } = {}, tolerance = 0.01) {
+  const w = Number(width);
+  const h = Number(height);
+  if (!(w > 0) || !(h > 0)) return false;
+  return Math.abs(w - h) <= Math.max(w, h) * tolerance;
+}
+
 export function getBase64ByteLength(base64) {
   const value = trimString(base64);
   if (!value) return 0;

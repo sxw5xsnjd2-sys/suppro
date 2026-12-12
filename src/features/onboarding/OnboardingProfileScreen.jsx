@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -12,8 +12,11 @@ import {
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { ProfileAvatar } from "@/features/stacks/components/ProfileAvatar";
-import { uploadOwnProfilePhoto } from "@/features/stacks/profilePhotoApi";
-import { pickProfilePhoto } from "@/features/stacks/profilePhotoPicker";
+import { uploadAndShowOwnProfilePhoto } from "@/features/stacks/ownProfilePhoto";
+import {
+  pickProfilePhoto,
+  preloadProfilePhotoPicker,
+} from "@/features/stacks/profilePhotoPicker";
 import { getProfilePhotoErrorMessage } from "@/features/stacks/profilePhotoPolicy";
 import { createPublicProfile } from "@/features/stacks/publicProfileApi";
 import { applyPublicProfile } from "@/features/stacks/publicStack";
@@ -24,7 +27,10 @@ import {
   USERNAME_MAX_LENGTH,
 } from "@/features/stacks/stackPolicy";
 import { typography } from "@/theme";
-import { getUserDisplayName, signOutAndClearLocalState } from "@src/lib/account";
+import {
+  getUserDisplayName,
+  signOutAndClearLocalState,
+} from "@src/lib/account";
 import {
   getMissingProfileFields,
   loadOwnProfileRequirements,
@@ -64,14 +70,21 @@ function Field({ label, hint, error, children }) {
 // for, so existing members who just need a username see only that. Nothing
 // here involves health data or a purchase.
 export default function OnboardingProfileScreen() {
-  const [state, setState] = useState({ status: "loading", accountId: null, missing: [] });
+  const [state, setState] = useState({
+    status: "loading",
+    accountId: null,
+    missing: [],
+  });
   const [name, setName] = useState("");
   const [age, setAge] = useState("");
   const [username, setUsername] = useState("");
   const [photo, setPhoto] = useState(null);
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const ageInputRef = useRef(null);
+  const usernameInputRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -83,7 +96,9 @@ export default function OnboardingProfileScreen() {
         if (!user?.id) throw new Error("signed_out");
         const requirements = await loadOwnProfileRequirements(user.id);
         if (!active) return;
-        setName(getUserDisplayName({ user, profileName: requirements.profile?.name }));
+        setName(
+          getUserDisplayName({ user, profileName: requirements.profile?.name }),
+        );
         setState({
           status: "ready",
           accountId: user.id,
@@ -101,12 +116,25 @@ export default function OnboardingProfileScreen() {
   const asks = useMemo(() => new Set(state.missing), [state.missing]);
   const normalizedUsername = normalizeUsernameInput(username);
 
+  // The photo row only shows when a username is asked for.
+  const offersPhoto = asks.has("username");
+  useEffect(() => {
+    if (offersPhoto) preloadProfilePhotoPicker();
+  }, [offersPhoto]);
+
   const choosePhoto = async () => {
+    if (preparingPhoto) return;
+    setPreparingPhoto(true);
     try {
       const picked = await pickProfilePhoto();
       if (picked) setPhoto(picked);
     } catch (error) {
-      Alert.alert("Couldn't use that photo", getProfilePhotoErrorMessage(error));
+      Alert.alert(
+        "Couldn't use that photo",
+        getProfilePhotoErrorMessage(error),
+      );
+    } finally {
+      setPreparingPhoto(false);
     }
   };
 
@@ -115,7 +143,8 @@ export default function OnboardingProfileScreen() {
     if (asks.has("name")) {
       const trimmed = name.trim();
       if (!trimmed) nextErrors.name = "Enter your name.";
-      else if (trimmed.length > MAX_NAME_LENGTH) nextErrors.name = "That name is too long.";
+      else if (trimmed.length > MAX_NAME_LENGTH)
+        nextErrors.name = "That name is too long.";
     }
     if (asks.has("age") && normalizeProfileAge(age) === null) {
       nextErrors.age = `Enter an age from ${MIN_PROFILE_AGE} to ${MAX_PROFILE_AGE}. SUPPRO is for adults.`;
@@ -147,24 +176,29 @@ export default function OnboardingProfileScreen() {
         // claiming the same name at once; the loser gets a clear message.
         let created;
         try {
-          created = await createPublicProfile(accountId, { username: normalizedUsername });
+          created = await createPublicProfile(accountId, {
+            username: normalizedUsername,
+          });
         } catch (error) {
           setErrors({
-            username: getPublicProfileErrorMessage(error, "That username isn't available."),
+            username: getPublicProfileErrorMessage(
+              error,
+              "That username isn't available.",
+            ),
           });
           return;
         }
         applyPublicProfile(created);
 
+        // Uploaded in the background: the next step doesn't wait for it,
+        // and the photo appears once it's stored.
         if (photo?.base64) {
-          try {
-            await uploadOwnProfilePhoto(photo.base64);
-          } catch {
+          uploadAndShowOwnProfilePhoto(accountId, photo.base64).catch(() => {
             Alert.alert(
               "Photo not added",
-              "Your profile picture couldn't be uploaded. You can add one later in Profile & Privacy."
+              "Your profile picture couldn't be uploaded. You can add one later in Profile & Privacy.",
             );
-          }
+          });
         }
       }
 
@@ -172,7 +206,10 @@ export default function OnboardingProfileScreen() {
     } catch (error) {
       Alert.alert(
         "Couldn't save your profile",
-        getPublicProfileErrorMessage(error, "Please check your connection and try again.")
+        getPublicProfileErrorMessage(
+          error,
+          "Please check your connection and try again.",
+        ),
       );
     } finally {
       setSaving(false);
@@ -193,7 +230,10 @@ export default function OnboardingProfileScreen() {
         progress={0.9}
         showBack={false}
         footer={
-          <OnboardingCTA label="Try again" onPress={() => setLoadAttempt((n) => n + 1)} />
+          <OnboardingCTA
+            label="Try again"
+            onPress={() => setLoadAttempt((n) => n + 1)}
+          />
         }
       >
         <QuestionHero
@@ -204,7 +244,10 @@ export default function OnboardingProfileScreen() {
         <Pressable
           accessibilityRole="button"
           onPress={() => signOutAndClearLocalState().catch(() => {})}
-          style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.linkButton,
+            pressed && styles.pressed,
+          ]}
         >
           <Text style={styles.linkText}>Sign out</Text>
         </Pressable>
@@ -212,16 +255,32 @@ export default function OnboardingProfileScreen() {
     );
   }
 
+  // Each field moves to the next one; the last submits.
+  const fieldOrder = ["name", "age", "username"].filter((field) =>
+    asks.has(field),
+  );
+  const fieldRefs = { age: ageInputRef, username: usernameInputRef };
+  const returnKeyFor = (field) =>
+    fieldOrder.indexOf(field) === fieldOrder.length - 1 ? "done" : "next";
+  const submitFrom = (field) => {
+    const next = fieldOrder[fieldOrder.indexOf(field) + 1];
+    if (next) fieldRefs[next]?.current?.focus();
+    else save();
+  };
+
   return (
     <>
       <StatusBar style="dark" />
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
         style={styles.flex}
       >
         <OnboardingShell
           progress={0.9}
           showBack={false}
+          keyboardDismissMode={
+            Platform.OS === "ios" ? "interactive" : "on-drag"
+          }
           footer={
             <OnboardingCTA
               label={saving ? "Saving..." : "Continue"}
@@ -231,86 +290,113 @@ export default function OnboardingProfileScreen() {
           }
         >
           <QuestionHero
-            title={asks.has("username") && asks.size === 1 ? "Choose a username" : "Your profile"}
+            title={
+              asks.has("username") && asks.size === 1
+                ? "Choose a username"
+                : "Your profile"
+            }
             subtitle="Your username is how other members find you. Your name and age stay private."
           />
 
-          {asks.has("username") ? (
-            <View style={styles.photoRow}>
-              <ProfileAvatar
-                username={normalizedUsername || "?"}
-                imageUrl={photo?.uri ?? null}
-                size={72}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={photo ? "Change profile picture" : "Add a profile picture"}
-                accessibilityHint="Optional. Opens your photo library."
-                onPress={choosePhoto}
-                style={({ pressed }) => [styles.photoButton, pressed && styles.pressed]}
-              >
-                <Text style={styles.photoButtonText}>
-                  {photo ? "Change photo" : "Add a photo (optional)"}
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-
-          {asks.has("name") ? (
-            <Field label="Name" error={errors.name}>
-              <TextInput
-                value={name}
-                onChangeText={setName}
-                placeholder="Your first name"
-                placeholderTextColor={onboardingV6.faint}
-                autoComplete="name"
-                textContentType="givenName"
-                maxLength={MAX_NAME_LENGTH}
-                style={styles.input}
-                accessibilityLabel="Name"
-              />
-            </Field>
-          ) : null}
-
-          {asks.has("age") ? (
-            <Field label="Age" error={errors.age}>
-              <TextInput
-                value={age}
-                onChangeText={(text) => setAge(text.replace(/\D/g, "").slice(0, 3))}
-                placeholder="Your age"
-                placeholderTextColor={onboardingV6.faint}
-                keyboardType="number-pad"
-                maxLength={3}
-                style={styles.input}
-                accessibilityLabel="Age"
-              />
-            </Field>
-          ) : null}
-
-          {asks.has("username") ? (
-            <Field
-              label="Username"
-              hint="3 to 20 lowercase letters, numbers or underscores."
-              error={errors.username}
-            >
-              <View style={styles.usernameInputRow}>
-                <Text style={styles.atSign}>@</Text>
-                <TextInput
-                  value={username}
-                  onChangeText={(text) => setUsername(normalizeUsernameInput(text))}
-                  placeholder="username"
-                  placeholderTextColor={onboardingV6.faint}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="off"
-                  textContentType="username"
-                  maxLength={USERNAME_MAX_LENGTH}
-                  style={[styles.input, styles.usernameInput]}
-                  accessibilityLabel="Username"
+          <View style={styles.form}>
+            {asks.has("username") ? (
+              <View style={styles.photoRow}>
+                <ProfileAvatar
+                  username={normalizedUsername || "?"}
+                  imageUrl={photo?.uri ?? null}
+                  size={72}
+                  busy={preparingPhoto}
                 />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    photo ? "Change profile picture" : "Add a profile picture"
+                  }
+                  accessibilityHint="Optional. Opens your photo library."
+                  accessibilityState={{ busy: preparingPhoto }}
+                  disabled={preparingPhoto}
+                  onPress={choosePhoto}
+                  style={({ pressed }) => [
+                    styles.photoButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.photoButtonText}>
+                    {photo ? "Change photo" : "Add a photo (optional)"}
+                  </Text>
+                </Pressable>
               </View>
-            </Field>
-          ) : null}
+            ) : null}
+
+            {asks.has("name") ? (
+              <Field label="Name" error={errors.name}>
+                <TextInput
+                  value={name}
+                  onChangeText={setName}
+                  placeholder="Your first name"
+                  placeholderTextColor={onboardingV6.faint}
+                  autoComplete="name"
+                  textContentType="givenName"
+                  maxLength={MAX_NAME_LENGTH}
+                  style={styles.input}
+                  accessibilityLabel="Name"
+                  returnKeyType={returnKeyFor("name")}
+                  blurOnSubmit={fieldOrder.length === 1}
+                  onSubmitEditing={() => submitFrom("name")}
+                />
+              </Field>
+            ) : null}
+
+            {asks.has("age") ? (
+              <Field label="Age" error={errors.age}>
+                <TextInput
+                  value={age}
+                  onChangeText={(text) =>
+                    setAge(text.replace(/\D/g, "").slice(0, 3))
+                  }
+                  placeholder="Your age"
+                  placeholderTextColor={onboardingV6.faint}
+                  keyboardType="number-pad"
+                  maxLength={3}
+                  style={styles.input}
+                  accessibilityLabel="Age"
+                  ref={ageInputRef}
+                  returnKeyType={returnKeyFor("age")}
+                  onSubmitEditing={() => submitFrom("age")}
+                />
+              </Field>
+            ) : null}
+
+            {asks.has("username") ? (
+              <Field
+                label="Username"
+                hint="3 to 20 lowercase letters, numbers or underscores."
+                error={errors.username}
+              >
+                <View style={styles.usernameInputRow}>
+                  <Text style={styles.atSign}>@</Text>
+                  <TextInput
+                    value={username}
+                    onChangeText={(text) =>
+                      setUsername(normalizeUsernameInput(text))
+                    }
+                    placeholder="username"
+                    placeholderTextColor={onboardingV6.faint}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="off"
+                    textContentType="username"
+                    maxLength={USERNAME_MAX_LENGTH}
+                    style={[styles.input, styles.usernameInput]}
+                    accessibilityLabel="Username"
+                    ref={usernameInputRef}
+                    returnKeyType={returnKeyFor("username")}
+                    onSubmitEditing={() => submitFrom("username")}
+                  />
+                </View>
+              </Field>
+            ) : null}
+          </View>
         </OnboardingShell>
       </KeyboardAvoidingView>
     </>
@@ -327,12 +413,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: onboardingV6.paper,
   },
+  // The hero has its own side padding; the form matches it and sits clearly
+  // below the subtitle.
+  form: {
+    paddingHorizontal: onboardingV6.sidePadding,
+    paddingTop: 28,
+    gap: 20,
+  },
   photoRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 16,
-    marginTop: 8,
-    marginBottom: 20,
   },
   photoButton: {
     minHeight: 44,
@@ -349,23 +440,20 @@ const styles = StyleSheet.create({
     color: onboardingV6.ink,
   },
   field: {
-    marginBottom: 18,
+    gap: 8,
   },
   fieldLabel: {
-    marginBottom: 8,
     fontSize: 14,
     fontFamily: typography.fontFamily.bodySemiBold,
     color: onboardingV6.ink,
   },
   fieldHint: {
-    marginTop: 6,
     fontSize: 13,
     lineHeight: 18,
     fontFamily: typography.fontFamily.body,
     color: onboardingV6.muted,
   },
   fieldError: {
-    marginTop: 6,
     fontSize: 13,
     lineHeight: 18,
     fontFamily: typography.fontFamily.bodyMedium,

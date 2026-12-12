@@ -9,7 +9,7 @@ import MessagesIcon from "@/assets/icons/tab/messages.svg";
 
 export function ChatFloatingButton({ style }) {
   const insets = useSafeAreaInsets();
-  const { requireSubscriptionAccess } = useSubscriptionAccess();
+  const { runWithSubscriptionAccess } = useSubscriptionAccess();
 
   return (
     <View
@@ -25,13 +25,9 @@ export function ChatFloatingButton({ style }) {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Open AI chat"
-        onPress={() => {
-          if (!requireSubscriptionAccess("ai_chat")) {
-            return;
-          }
-
-          router.push("/ai-chat");
-        }}
+        onPress={() =>
+          runWithSubscriptionAccess("ai_chat", () => router.push("/ai-chat"))
+        }
         style={({ pressed }) => [
           styles.button,
           pressed && styles.buttonPressed,

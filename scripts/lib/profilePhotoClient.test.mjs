@@ -29,6 +29,7 @@ const photo = loadModule("features/stacks/profilePhotoPolicy.js", {}, [
   "getProfilePhotoCacheKey",
   "getProfilePhotoErrorKind",
   "getProfilePhotoErrorMessage",
+  "isNearlySquare",
   "PROFILE_PHOTO_ERROR_KINDS",
   "PROFILE_PHOTO_MAX_SOURCE_BYTES",
   "PROFILE_PHOTO_MAX_UPLOAD_BYTES",
@@ -91,13 +92,13 @@ test("photos are centre-cropped to a square and sized to 512 x 512 within the se
   const picker = source("features/stacks/profilePhotoPicker.js");
   assert.match(picker, /launchImageLibraryAsync\(/u);
   assert.doesNotMatch(picker, /^import .*"expo-image-picker"/mu, "loaded on demand so older binaries don't crash");
-  assert.match(picker, /await import\("expo-image-picker"\)/u);
+  assert.match(picker, /ImagePicker = await loadImagePicker\(\);/u);
   assert.doesNotMatch(picker, /launchCameraAsync|requestCameraPermissions/u, "no camera yet");
   assert.match(picker, /allowsEditing: true/u);
   assert.match(picker, /aspect: \[1, 1\]/u);
   assert.match(picker, /mediaTypes: \["images"\]/u);
   assert.match(picker, /exif: false/u);
-  assert.match(picker, /\.crop\(crop\)\s*\.resize\(\{ width: PROFILE_PHOTO_SIZE, height: PROFILE_PHOTO_SIZE \}\)/u);
+  assert.match(picker, /context\.crop\(crop\);\s*\}\s*context\.resize\(\{ width: PROFILE_PHOTO_SIZE, height: PROFILE_PHOTO_SIZE \}\);\s*image = await context\.renderAsync\(\);/u);
   assert.match(picker, /format: SaveFormat\.JPEG/u);
 });
 
@@ -207,4 +208,32 @@ test("the photo library permission is declared without adding camera or micropho
   // After expo-camera, so expo-camera's iOS microphone string survives.
   assert.ok(config.indexOf('"expo-image-picker",') > config.indexOf('"expo-camera",'));
   assert.match(source("package.json"), /"expo-image-picker": "~17\.0\.\d+"/u);
+});
+
+test("a square photo from the editor is resized in one pass, without measuring it first", () => {
+  assert.equal(photo.isNearlySquare({ width: 3024, height: 3024 }), true);
+  assert.equal(photo.isNearlySquare({ width: 3024, height: 3020 }), true, "a pixel or two off");
+  assert.equal(photo.isNearlySquare({ width: 4032, height: 3024 }), false);
+  assert.equal(photo.isNearlySquare({ width: 1080, height: 1921 }), false);
+  assert.equal(photo.isNearlySquare({}), false, "unknown size: measure it");
+  assert.equal(photo.isNearlySquare({ width: 0, height: 0 }), false);
+
+  const picker = source("features/stacks/profilePhotoPicker.js");
+  // The full-size decode used only to measure runs just for non-square photos.
+  assert.match(picker, /if \(!isNearlySquare\(size\)\) \{\s*original = await context\.renderAsync\(\);/u);
+  assert.match(picker, /prepareProfilePhoto\(asset\.uri, asset\)/u);
+  // The picker's code is loaded once and can be warmed up in advance.
+  assert.match(picker, /imagePickerModule \?\?= import\("expo-image-picker"\)/u);
+  assert.match(picker, /export function preloadProfilePhotoPicker\(\)/u);
+});
+
+test("onboarding doesn't wait for the photo upload, and shows progress while preparing", () => {
+  const profile = source("src/features/onboarding/OnboardingProfileScreen.jsx");
+  assert.doesNotMatch(profile, /await uploadOwnProfilePhoto|await uploadAndShowOwnProfilePhoto/u);
+  assert.match(profile, /uploadAndShowOwnProfilePhoto\(accountId, photo\.base64\)\.catch\(/u);
+  assert.match(profile, /busy=\{preparingPhoto\}/u);
+  assert.match(profile, /if \(offersPhoto\) preloadProfilePhotoPicker\(\);/u);
+  const editor = source("features/stacks/ownProfilePhoto.js");
+  assert.match(editor, /busy: removing \|\| picking \|\| Boolean\(preview\?\.saving\)/u);
+  assert.match(editor, /const url = await uploadOwnProfilePhoto\(base64\);\s*if \(accountId\) saveOwnPhoto\(accountId, url\);/u);
 });

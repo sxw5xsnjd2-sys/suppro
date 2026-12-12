@@ -41,6 +41,7 @@ import {
   getTodayDateKey,
   hasPendingSupplementTrackerOpen,
   initializeSupplementReminders,
+  IS_SUPPLEMENT_REMINDERS_SUPPORTED,
   maybePromptForSupplementReminderPermission,
   setSupplementReminderAccount,
   subscribeSupplementTrackerOpen,
@@ -50,6 +51,7 @@ import {
   setPublicStackAccount,
 } from "@/features/stacks/publicStack";
 import { GlobalToast } from "@/components/common/ui/GlobalToast";
+import { PremiumTapGateHost } from "@/features/subscriptions/components/PremiumTapGateHost";
 import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
 import { clearProductRankingSessionCache } from "@/features/supplements/productRankingSessionCache";
 import { hasNonAnonymousUser } from "@src/lib/authState";
@@ -67,6 +69,7 @@ import {
 import { IS_APPLE_HEALTH_SUPPORTED_PLATFORM } from "@/features/health/platform";
 import { provisionOnboardingSelections } from "@src/lib/onboardingProvisioning";
 import { clearAnonymousSessionIfPresent, supabase } from "@src/lib/supabase";
+import { tapTimingTransitionListeners } from "@src/lib/tapTiming";
 import * as WebBrowser from "expo-web-browser";
 
 WebBrowser.maybeCompleteAuthSession();
@@ -83,10 +86,14 @@ export const unstable_settings = {
 const FALLBACK_GATE_STATE = ONBOARDING_GATE_STATES.NEEDS_INTRO;
 // Lets the home screen settle before the one-time notification prompt.
 const REMINDER_PERMISSION_PROMPT_DELAY_MS = 1200;
+// The longest the first allowance check waits for RevenueCat to switch to a
+// newly signed-in account (see the account-access effect below).
+const REVENUECAT_IDENTITY_WAIT_MS = 10000;
 // Signed in, finishing the short profile setup.
 const SIGNED_IN_SETUP_GATE_STATES = new Set([
   ONBOARDING_GATE_STATES.NEEDS_PROFILE,
   ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH,
+  ONBOARDING_GATE_STATES.NEEDS_NOTIFICATIONS,
 ]);
 
 async function resolveAccountScopedStores(sessionUser) {
@@ -155,7 +162,14 @@ function routeMatchesNavigationHandoffTarget({
 function RootNavigator() {
   const segments = useSegments();
   const params = useGlobalSearchParams();
-  const { premiumActive } = useRevenueCat();
+  const {
+    appUserId: revenueCatAppUserId,
+    configurationError: revenueCatConfigurationError,
+    isIdentitySyncing: isRevenueCatIdentitySyncing,
+    isLoading: isRevenueCatLoading,
+    premiumActive,
+    statusCheckError: revenueCatStatusCheckError,
+  } = useRevenueCat();
   const [gateState, setGateState] = useState(null);
   const [gateResolved, setGateResolved] = useState(false);
   const [activeNavigationHandoff, setActiveNavigationHandoff] = useState(() =>
@@ -207,6 +221,7 @@ function RootNavigator() {
         const scopedUser = await resolveAccountScopedStores(sessionUser);
         const nextState = await getOnboardingGateState({
           requiresAppleHealthStep: IS_APPLE_HEALTH_SUPPORTED_PLATFORM,
+          requiresNotificationsStep: IS_SUPPLEMENT_REMINDERS_SUPPORTED,
         });
         if (mounted && requestId === gateRequestRef.current) {
           setSupplementReminderAccount(
@@ -284,15 +299,36 @@ function RootNavigator() {
 
   // Free allowances and the server's view of Premium follow the signed-in
   // account; when RevenueCat reports a change (purchase, restore, expiry) the
-  // server re-checks rather than waiting for its cache to lapse.
+  // server re-checks rather than waiting for its cache to lapse. The first
+  // check waits until RevenueCat on the device has switched to this account,
+  // so a purchase made before signing up has been moved to it before the
+  // server looks. If RevenueCat can't be used on the device, the server is
+  // asked anyway.
   const accessAccountId = useAccountAccessStore((state) => state.accountId);
+  const [revenueCatIdentityWaitExpired, setRevenueCatIdentityWaitExpired] =
+    useState(false);
   useEffect(() => {
-    if (!accessAccountId) return;
+    setRevenueCatIdentityWaitExpired(false);
+    if (!accessAccountId) return undefined;
+    const timer = setTimeout(
+      () => setRevenueCatIdentityWaitExpired(true),
+      REVENUECAT_IDENTITY_WAIT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [accessAccountId]);
+  const revenueCatIdentitySettled =
+    revenueCatIdentityWaitExpired ||
+    Boolean(revenueCatConfigurationError || revenueCatStatusCheckError) ||
+    (!isRevenueCatLoading &&
+      !isRevenueCatIdentitySyncing &&
+      revenueCatAppUserId === accessAccountId);
+  useEffect(() => {
+    if (!accessAccountId || !revenueCatIdentitySettled) return;
     useAccountAccessStore.getState().refresh({
       force: true,
       refreshEntitlement: premiumActive === true,
     });
-  }, [accessAccountId, premiumActive]);
+  }, [accessAccountId, premiumActive, revenueCatIdentitySettled]);
 
   const effectiveGateState = useMemo(() => {
     if (
@@ -302,22 +338,34 @@ function RootNavigator() {
       return ONBOARDING_GATE_STATES.COMPLETE;
     }
 
+    if (
+      !IS_SUPPLEMENT_REMINDERS_SUPPORTED &&
+      gateState === ONBOARDING_GATE_STATES.NEEDS_NOTIFICATIONS
+    ) {
+      return ONBOARDING_GATE_STATES.COMPLETE;
+    }
+
     return gateState;
   }, [gateState]);
 
-  // The short onboarding: intro slides -> create account (or log in) -> missing
-  // profile details -> optional Apple Health (iOS) -> the free home screen.
-  // Old step links (rating, referral, paywall, book offer) are no longer
-  // routes here, so they fall through to whichever of these applies.
+  // The short onboarding: intro slides -> the Premium offer (dismissible) ->
+  // create account (or log in) -> missing profile details -> for a new
+  // account, optional Apple Health (iOS) and reminders -> the free home
+  // screen. Old step links (rating, referral, book offer) are no longer routes
+  // here, so they fall through to whichever of these applies.
   const gatedHref = useMemo(() => {
     const gatedRoutes = {
       [ONBOARDING_GATE_STATES.NEEDS_INTRO]: "/onboarding?mode=first_run",
+      [ONBOARDING_GATE_STATES.NEEDS_PAYWALL]:
+        "/onboarding?mode=first_run&step=paywall&origin=onboarding",
       [ONBOARDING_GATE_STATES.NEEDS_SIGNUP]: "/login?mode=create",
       [ONBOARDING_GATE_STATES.NEEDS_LOGIN]: "/login?mode=login",
       [ONBOARDING_GATE_STATES.NEEDS_PROFILE]:
         "/onboarding?mode=first_run&step=profile",
       [ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH]:
         "/onboarding?mode=first_run&step=apple-health",
+      [ONBOARDING_GATE_STATES.NEEDS_NOTIFICATIONS]:
+        "/onboarding?mode=first_run&step=notifications",
     };
 
     return gatedRoutes[effectiveGateState];
@@ -370,6 +418,12 @@ function RootNavigator() {
       );
     }
 
+    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_NOTIFICATIONS) {
+      return (
+        isOnboardingRoute && !isRetakeOnboarding && stepParam === "notifications"
+      );
+    }
+
     // Signed out: sign-in, sign-up, email verification and password reset
     // stay reachable from any of these states.
     if (isLoginRoute || isVerifyEmailRoute || isResetPasswordRoute) {
@@ -383,6 +437,15 @@ function RootNavigator() {
       );
     }
 
+    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_PAYWALL) {
+      return (
+        isOnboardingRoute &&
+        !isRetakeOnboarding &&
+        stepParam === "paywall" &&
+        originParam === "onboarding"
+      );
+    }
+
     return false;
   }, [
     effectiveGateState,
@@ -392,6 +455,7 @@ function RootNavigator() {
     isResetPasswordRoute,
     isRetakeOnboarding,
     isVerifyEmailRoute,
+    originParam,
     stepParam,
     shouldAllowDirectOnboardingHandoffRoute,
   ]);
@@ -533,7 +597,10 @@ function RootNavigator() {
 
   return (
     <>
-      <Stack screenOptions={{ headerShown: false }}>
+      <Stack
+        screenOptions={{ headerShown: false }}
+        screenListeners={tapTimingTransitionListeners}
+      >
         <Stack.Screen name="(tabs)" />
         <Stack.Screen
           name="onboarding"
@@ -569,6 +636,7 @@ function RootNavigator() {
         <Stack.Screen name="health" options={{ headerShown: false }} />
       </Stack>
       <GlobalToast />
+      <PremiumTapGateHost />
       {shouldShowGateOverlay ? <LoadingScreen overlay /> : undefined}
     </>
   );

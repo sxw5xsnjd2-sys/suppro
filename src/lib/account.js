@@ -17,7 +17,10 @@ import {
   shouldRejectLoginModeOauthUser,
 } from "./oauthLoginState";
 import {
+  getAccountOnboardingStorageKeys,
   notifyOnboardingGateChange,
+  ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY,
+  ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY,
   ONBOARDING_DRAFT_STORAGE_KEY,
   ONBOARDING_INTRO_COMPLETED_STORAGE_KEY,
   ONBOARDING_PREMIUM_COMPLETED_STORAGE_KEY,
@@ -566,6 +569,14 @@ export async function clearLocalPersistedAppData(options = {}) {
     ONBOARDING_REFERRAL_SOURCE_STORAGE_KEY,
     SIGNUP_PROMPTED_STORAGE_KEY,
     SIGNUP_COMPLETED_STORAGE_KEY,
+    // Former device-wide Apple Health flags, which outlived accounts.
+    ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY,
+    ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY,
+    // A deleted account's own setup markers. Signing out keeps them, so the
+    // same member logging back in doesn't repeat the optional steps.
+    ...(removeAccountScopedLocalData
+      ? getAccountOnboardingStorageKeys(accountScopedUserId)
+      : []),
   ];
   const cleanupOptions = {
     storageKeys,

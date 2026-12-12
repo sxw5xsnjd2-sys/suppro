@@ -11,6 +11,7 @@ import {
   normalizeKeyboardDismissMode,
   normalizeKeyboardShouldPersistTaps,
 } from "./scrollViewProps";
+import { useFloatingTabBarInset } from "./floatingTabBar";
 
 export function BackdropScreen({
   children,
@@ -31,6 +32,10 @@ export function BackdropScreen({
   floatingSlot,
 }) {
   const insets = useSafeAreaInsets();
+  // Inside the tabs, the floating tab bar covers the bottom of the screen:
+  // scrolling content is padded past it and floating buttons sit above it.
+  // Static screens lay out their own content under it.
+  const tabBarInset = useFloatingTabBarInset();
   const isCollapsibleHeader =
     headerBehavior === "collapsible" &&
     scrollable &&
@@ -114,7 +119,7 @@ export function BackdropScreen({
             styles.scrollContent,
             {
               paddingTop: isCollapsibleHeader ? 0 : headerHeight,
-              paddingBottom: bottomPadding,
+              paddingBottom: bottomPadding + tabBarInset,
             },
             scrollContentStyle,
           ]}
@@ -142,7 +147,10 @@ export function BackdropScreen({
       )}
 
       {floatingSlot ? (
-        <View pointerEvents="box-none" style={styles.floatingSlot}>
+        <View
+          pointerEvents="box-none"
+          style={[styles.floatingSlot, { bottom: tabBarInset }]}
+        >
           {floatingSlot}
         </View>
       ) : null}

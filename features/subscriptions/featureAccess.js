@@ -24,6 +24,7 @@ export const PREMIUM_ACTIONS = Object.freeze({
   DETAILED_EVIDENCE: "detailed_evidence",
   RANKINGS: "benefit_ranking",
   AI_CHAT: "ai_chat",
+  AI_SUMMARY: "ai_summary",
   FAVOURITES: "favourites",
   HEALTH_METRICS: "health_metrics",
 });
@@ -103,6 +104,50 @@ export function formatAllowanceResetDate(resetsAt) {
   if (!Number.isFinite(time)) return "";
   const date = new Date(time);
   return `${date.getDate()} ${MONTH_NAMES[date.getMonth()]}`;
+}
+
+// What the scanner says about adding a product a barcode scan didn't find.
+// Only the server's answer for this scan counts (see requestScanRecovery in
+// src/data/scanBarcodeApi.js): nothing is promised until it arrives.
+//   { kind: "free", message }          adding it is free
+//   { kind: "limit_reached", message } this month's free additions are used
+//                                      up; the scan wasn't charged and the
+//                                      addition can't go ahead
+//   { kind: "none", message: "" }      nothing to say (Premium, unknown yet,
+//                                      or the request failed)
+export const PRODUCT_ADDITION_KINDS = Object.freeze({
+  FREE: "free",
+  LIMIT_REACHED: "limit_reached",
+  NONE: "none",
+});
+
+export function describeProductAddition({ recovery, scanAccess } = {}) {
+  const none = { kind: PRODUCT_ADDITION_KINDS.NONE, message: "" };
+  if (scanAccess?.status === "unlimited") return none;
+
+  const status = typeof recovery?.status === "string" ? recovery.status : "";
+  if (status === "recovery") {
+    return {
+      kind: PRODUCT_ADDITION_KINDS.FREE,
+      message: "Adding it won't use one of your free scans.",
+    };
+  }
+  if (status !== "recovery_limit") return none;
+
+  const limit = Number.isFinite(recovery?.recoveries?.limit)
+    ? recovery.recoveries.limit
+    : null;
+  const resetDate = formatAllowanceResetDate(recovery?.recoveries?.resetsAt);
+  const added = limit
+    ? `You've already added ${limit} products SUPPRO couldn't find this month, the most you can add for free.`
+    : "You've reached this month's limit for adding products SUPPRO couldn't find.";
+  const later = resetDate
+    ? `You can add more from ${resetDate}, or with SUPPRO Premium.`
+    : "You can add more next month, or with SUPPRO Premium.";
+  return {
+    kind: PRODUCT_ADDITION_KINDS.LIMIT_REACHED,
+    message: `${added} This scan didn't use one of your free scans. ${later}`,
+  };
 }
 
 // Server error codes that mean "offer the paywall", as opposed to errors that

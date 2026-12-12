@@ -46,6 +46,7 @@ export function OnboardingShell({
   footer,
   scrollable = true,
   keyboardShouldPersistTaps = "handled",
+  keyboardDismissMode,
   contentContainerStyle,
 }) {
   const insets = useSafeAreaInsets();
@@ -100,6 +101,7 @@ export function OnboardingShell({
       {scrollable ? (
         <ScrollView
           keyboardShouldPersistTaps={keyboardShouldPersistTaps}
+          keyboardDismissMode={keyboardDismissMode}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[
             styles.scrollContent,

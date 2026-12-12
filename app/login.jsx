@@ -28,6 +28,7 @@ import {
   getQuestionnaireAnswers,
   hasCompletedOnboardingIntro,
   hasCompletedQuestionnaire,
+  markNewAccountSetupPending,
 } from "@src/lib/onboarding";
 import {
   clearNavigationHandoff,
@@ -364,6 +365,7 @@ export default function LoginScreen() {
       if (!userId) {
         throw new Error("Sign-up did not return a user id.");
       }
+      await markNewAccountSetupPending(userId);
 
       const profilePayload = buildProfilePayload({
         questionnaireAnswers,
@@ -429,6 +431,7 @@ export default function LoginScreen() {
       if (isCreateMode) {
         const userId = user.id;
         const fallbackName = appleName || name;
+        await markNewAccountSetupPending(userId);
 
         if (data?.user && appleName) {
           await supabase.auth.updateUser({
@@ -507,6 +510,7 @@ export default function LoginScreen() {
       });
 
       if (isCreateMode) {
+        await markNewAccountSetupPending(user.id);
         const profilePayload = buildProfilePayload({
           questionnaireAnswers,
           fallbackName: user?.user_metadata?.full_name || name,

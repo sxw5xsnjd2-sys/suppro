@@ -127,7 +127,7 @@ test("visible tabs preserve the centered scanner contract and feature order", as
   assert.match(layout, /accessibilityLabel="Scan product"/u);
   assert.match(layout, /type: "tabPress"/u);
   assert.match(layout, /type: "tabLongPress"/u);
-  assert.match(layout, /height: appTheme\.tabBar\.baseHeight \+ insets\.bottom/u);
+  assert.match(layout, /height: getFloatingTabBarHeight\(insets\.bottom\)/u);
 });
 
 test("legacy Supplements and standalone Search routes hand off by replacement", async () => {
@@ -228,4 +228,33 @@ test("Home removes the catalogue field but retains the empty-state Search action
   assert.doesNotMatch(home, /Search supplement catalog/u);
   assert.match(home, />Search supplements<\/Text>/u);
   assert.match(home, /router\.navigate\("\/search"\)/u);
+});
+
+test("the floating tab bar centres the scan button and tab screens make room for it", () => {
+  const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const layout = read("app/(tabs)/_layout.jsx");
+  // A percentage left resolves against the parent's width minus its padding,
+  // which put the button left of centre: it sits in a full-width row instead.
+  assert.doesNotMatch(layout, /left: "5\d%"/u);
+  assert.match(layout, /scanButtonRow: \{\s*position: "absolute",\s*left: 0,\s*right: 0,[\s\S]*?alignItems: "center",/u);
+  assert.match(layout, /tabBar: \{\s*position: "absolute",\s*left: 0,\s*right: 0,\s*bottom: 0,/u);
+  assert.match(layout, /<FloatingTabBarInsetContext\.Provider\s*value=\{getFloatingTabBarHeight\(insets\.bottom\)\}/u);
+
+  // With a 34pt home indicator the bar covers 88pt, as the old bar did, so the
+  // AI chat button (lifted by the same amount) stays where it was.
+  const theme = read("theme/appTheme.js");
+  const token = (name) => Number(theme.match(new RegExp(`${name}: (\\d+)`, "u"))[1]);
+  const height =
+    token("pillTopGap") +
+    token("pillHeight") +
+    Math.max(34 - token("pillInsetOverlap"), token("pillMinBottomGap"));
+  assert.equal(height, 88);
+  const inset = read("components/common/layout/floatingTabBar.js");
+  assert.match(inset, /bottomInset - appTheme\.tabBar\.pillInsetOverlap,\s*appTheme\.tabBar\.pillMinBottomGap/u);
+  assert.match(inset, /appTheme\.tabBar\.pillTopGap \+\s*appTheme\.tabBar\.pillHeight \+\s*getFloatingTabBarBottomGap\(bottomInset\)/u);
+
+  const screen = read("components/common/layout/BackdropScreen.jsx");
+  assert.match(screen, /paddingBottom: bottomPadding \+ tabBarInset,/u);
+  assert.match(screen, /style=\{\[styles\.floatingSlot, \{ bottom: tabBarInset \}\]\}/u);
+  assert.match(read("features/search/components/SupplementSearchContent.jsx"), /paddingBottom: spacing\.xl \+ tabBarInset/u);
 });

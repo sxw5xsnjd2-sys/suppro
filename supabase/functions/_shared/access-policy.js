@@ -13,6 +13,31 @@ export const FREE_MONTHLY_LIMITS = Object.freeze({
 export const SCAN_RESERVATION_TTL_SECONDS = 900
 export const STACK_VIEW_SESSION_TTL_SECONDS = 900
 
+// Adding a product the server confirmed is missing is free (migration
+// 202612100001_add_scan_recovery.sql). A recovery lasts an hour, allows a few
+// photo attempts, and a member can have a limited number a month, so a
+// made-up barcode can't become a source of unlimited free photo scans.
+export const SCAN_RECOVERY_TTL_SECONDS = 3600
+export const SCAN_RECOVERY_MAX_ATTEMPTS = 5
+export const SCAN_RECOVERY_MONTHLY_LIMIT = 10
+
+// The monthly "add a missing product" allowance as the server reported it:
+// { limit, used, remaining, resetsAt } or null.
+export function normalizeRecoveryAllowance(value) {
+  if (!isPlainObject(value)) return null
+  const limit = Number.isFinite(value.limit) ? value.limit : null
+  const used = Number.isFinite(value.used) ? value.used : null
+  if (limit === null || used === null) return null
+  return {
+    limit,
+    used,
+    remaining: Number.isFinite(value.remaining)
+      ? value.remaining
+      : Math.max(limit - used, 0),
+    resetsAt: trimString(value.resetsAt) || null,
+  }
+}
+
 // RevenueCat answers are reused for 5 minutes. If RevenueCat is unreachable a
 // cached answer up to 24 hours old is used rather than failing; older or no
 // cache means "temporarily unavailable", never "free".
@@ -27,6 +52,8 @@ export const ACCESS_ERROR_CODES = Object.freeze({
   OPERATION_CONFLICT: "operation_conflict",
   OPERATION_CLOSED: "operation_closed",
   INVALID_OPERATION: "invalid_operation",
+  RECOVERY_EXHAUSTED: "scan_recovery_exhausted",
+  RECOVERY_LIMIT: "scan_recovery_limit",
 })
 
 export const TIERS = Object.freeze({
@@ -188,13 +215,30 @@ function usageForBody(admission, limit) {
 
 // Maps an admit_monthly_usage() result for a scan to the outcome the caller
 // should act on. "proceed" means do the work; "recover" means return the
-// stored result without new work.
+// stored result without new work. A "recovery" (adding a product the server
+// confirmed is missing) proceeds without charge.
 export function interpretScanAdmission(admission) {
   const status = trimString(admission?.status)
   switch (status) {
     case "reserved":
     case "not_recorded":
       return { action: "proceed", metered: status === "reserved" }
+    case "recovery":
+      return { action: "proceed", metered: false, recovery: true }
+    case "recovery_limit":
+      // The scan was a confirmed miss, released uncharged; the monthly limit
+      // for adding products stops it here. Never a paywall or a used scan.
+      return {
+        action: "reject",
+        status: 429,
+        body: {
+          error:
+            "You've reached this month's limit for adding products SUPPRO couldn't find. This scan didn't use one of your free scans.",
+          code: ACCESS_ERROR_CODES.RECOVERY_LIMIT,
+          recoveries: normalizeRecoveryAllowance(admission?.recoveries),
+          usage: usageForBody(admission, FREE_MONTHLY_LIMITS.scan),
+        },
+      }
     case "already_succeeded":
       return { action: "recover", result: admission?.result ?? null }
     case "quota_exceeded":
@@ -232,4 +276,25 @@ export function interpretScanAdmission(admission) {
         body: { error: "We couldn't start this scan. Please try again." },
       }
   }
+}
+
+// Maps a record_scan_recovery_attempt() result. Nothing here ever charges a
+// scan: past the attempt limit the member starts a new scan.
+export function interpretRecoveryAttempt(attempt) {
+  const status = trimString(attempt?.status)
+  if (status === "recovery") return { action: "proceed" }
+  if (status === "recovery_exhausted") {
+    return {
+      action: "reject",
+      status: 429,
+      body: {
+        error:
+          "You've tried adding this product several times. Please scan the barcode again to start over.",
+        code: ACCESS_ERROR_CODES.RECOVERY_EXHAUSTED,
+      },
+    }
+  }
+  return interpretScanAdmission({
+    status: status === "operation_conflict" ? "operation_conflict" : "operation_closed",
+  })
 }

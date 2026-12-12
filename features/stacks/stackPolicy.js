@@ -171,6 +171,31 @@ export function withCommunityTermsAcceptance(profile, patch) {
     : { ...patch, community_terms_version: COMMUNITY_TERMS_VERSION };
 }
 
+// A Stack can only be shared from a public profile. A public profile can
+// still keep its Stack private. The database enforces the same rule
+// (202612100002_require_public_profile_for_shared_stack.sql).
+export function canShareStack(profile) {
+  return isPlainObject(profile) && isPublicVisibility(profile.profile_visibility);
+}
+
+// Making a profile private always stops sharing its Stack too.
+export function getMakeProfilePrivatePatch(profile) {
+  return isPublicVisibility(profile?.stack_visibility)
+    ? { profile_visibility: VISIBILITY.PRIVATE, stack_visibility: VISIBILITY.PRIVATE }
+    : { profile_visibility: VISIBILITY.PRIVATE };
+}
+
+// Publishing from a private profile needs the member to make the profile
+// public too, in the same change.
+export function getPublishStackPatch(profile, { makeProfilePublic = false } = {}) {
+  const patch = { stack_visibility: VISIBILITY.PUBLIC };
+  if (!canShareStack(profile)) {
+    if (!makeProfilePublic) return null;
+    patch.profile_visibility = VISIBILITY.PUBLIC;
+  }
+  return withCommunityTermsAcceptance(profile, patch);
+}
+
 export function getStackVisibilityState(profile) {
   if (!isPlainObject(profile)) return STACK_VISIBILITY_STATES.NO_PROFILE;
   if (!isPublicVisibility(profile.stack_visibility)) {
@@ -191,10 +216,11 @@ const STACK_VISIBILITY_COPY = {
     label: "Private",
     detail: "Only you can see your Stack.",
   },
+  // Only for records from before shared Stacks required a public profile.
   [STACK_VISIBILITY_STATES.HIDDEN]: {
-    label: "Hidden",
+    label: "Not shared",
     detail:
-      "Your Stack is set to public, but no one can see it while your profile is private.",
+      "Your profile is private, so your Stack isn't shared. Make your profile public to share it.",
   },
   [STACK_VISIBILITY_STATES.PUBLIC]: {
     label: "Public",
@@ -349,6 +375,9 @@ export function getPublicProfileErrorMessage(
     }
     if (/username_change_cooldown/iu.test(text)) {
       return "You can only change your username once every 30 days.";
+    }
+    if (/stack_requires_public_profile/iu.test(text)) {
+      return "Make your profile public before sharing your Stack.";
     }
     return "That username isn't available.";
   }

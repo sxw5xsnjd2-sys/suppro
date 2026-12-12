@@ -33,7 +33,10 @@ const policy = loadModule(
   { ...catalog, isCustomTrackedSupplement },
   [
     "buildPublicStackInput",
+    "canShareStack",
     "describeStackVisibility",
+    "getMakeProfilePrivatePatch",
+    "getPublishStackPatch",
     "formatPublicUsername",
     "getLocalDateKey",
     "getProfileInitials",
@@ -336,4 +339,66 @@ test("database errors map to clear profile messages", () => {
 
 test("local date keys use YYYY-MM-DD in local time", () => {
   assert.equal(policy.getLocalDateKey(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
+});
+
+/* ---------- Profile privacy and Stack sharing ---------- */
+const PRIVATE_PROFILE = {
+  profile_visibility: "private",
+  stack_visibility: "private",
+  community_terms_accepted_at: "2026-11-15T00:00:00Z",
+};
+const PUBLIC_PROFILE = { ...PRIVATE_PROFILE, profile_visibility: "public" };
+
+test("a Stack can only be shared from a public profile; a public profile can keep it private", () => {
+  assert.equal(policy.canShareStack(PRIVATE_PROFILE), false);
+  assert.equal(policy.canShareStack(PUBLIC_PROFILE), true);
+  assert.equal(policy.canShareStack(null), false);
+  // Public profile, private Stack is a valid choice.
+  assert.equal(policy.getStackVisibilityState(PUBLIC_PROFILE), policy.STACK_VISIBILITY_STATES.PRIVATE);
+});
+
+test("publishing from a private profile needs an explicit choice to make it public", () => {
+  assert.equal(policy.getPublishStackPatch(PRIVATE_PROFILE), null);
+  assert.deepEqual(policy.getPublishStackPatch(PRIVATE_PROFILE, { makeProfilePublic: true }), {
+    stack_visibility: "public",
+    profile_visibility: "public",
+  });
+  assert.deepEqual(policy.getPublishStackPatch(PUBLIC_PROFILE), { stack_visibility: "public" });
+  // Guidelines acceptance is still added when it's missing.
+  const patch = policy.getPublishStackPatch(
+    { ...PUBLIC_PROFILE, community_terms_accepted_at: null },
+    {}
+  );
+  assert.equal(typeof patch.community_terms_version, "string");
+});
+
+test("making a profile private also stops sharing its Stack, and never touches anything else", () => {
+  assert.deepEqual(
+    policy.getMakeProfilePrivatePatch({ ...PUBLIC_PROFILE, stack_visibility: "public" }),
+    { profile_visibility: "private", stack_visibility: "private" }
+  );
+  assert.deepEqual(policy.getMakeProfilePrivatePatch(PUBLIC_PROFILE), { profile_visibility: "private" });
+});
+
+test("the server's refusal is explained, and legacy hidden Stacks read as not shared", () => {
+  assert.equal(
+    policy.getPublicProfileErrorMessage({ code: "23514", message: "stack_requires_public_profile" }),
+    "Make your profile public before sharing your Stack."
+  );
+  const hidden = policy.describeStackVisibility({ ...PRIVATE_PROFILE, stack_visibility: "public" });
+  assert.equal(hidden.state, policy.STACK_VISIBILITY_STATES.HIDDEN);
+  assert.equal(hidden.label, "Not shared");
+});
+
+test("Profile & Privacy asks before going public and turns sharing off when going private", () => {
+  const privacy = readFileSync(new URL("../../app/me/privacy.jsx", import.meta.url), "utf8");
+  assert.match(privacy, /updateVisibility\(getMakeProfilePrivatePatch\(profile\)\)/u);
+  assert.match(privacy, /if \(!canShareStack\(profile\)\) \{\s*confirmMakeProfilePublic\(/u);
+  assert.match(privacy, /Your profile needs to be public/u);
+  // The sync never publishes for a private profile.
+  const sync = readFileSync(
+    new URL("../../features/stacks/publicStackSyncController.js", import.meta.url),
+    "utf8"
+  );
+  assert.match(sync, /if \(!accountId \|\| !isStackShared\(profile\)\) \{/u);
 });

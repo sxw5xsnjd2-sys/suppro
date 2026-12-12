@@ -21,6 +21,8 @@ return {
   resolveOnboardingPaywallViewState,
   resolveRevenueCatIdentityAction,
   resolveBackNavigationAction,
+  resolveSubscriptionStatusView,
+  SUBSCRIPTION_STATUS_VIEWS,
 };`
   );
 
@@ -985,4 +987,203 @@ test("RevenueCat logging setup survives log level crashes", async () => {
     installedLogHandler: true,
     configuredLogLevel: false,
   });
+});
+
+/* ---------- Settings: subscription status ---------- */
+// The warning "We couldn't check your subscription right now" used to appear
+// whenever RevenueCat's first status check on the device failed (for example
+// a slow first launch, with offerings sharing the same 12-second timeout),
+// and stayed for the whole session even after a retry succeeded. A Free
+// account that the server had checked successfully still saw it.
+function clientState(overrides = {}) {
+  return loadSubscriptionAccessModule().resolveRevenueCatAccessState({
+    isReady: true,
+    isLoading: false,
+    ...overrides,
+  });
+}
+
+test("a checked account without an entitlement is Free, with no warning", () => {
+  const { resolveSubscriptionStatusView, SUBSCRIPTION_STATUS_VIEWS: VIEWS } =
+    loadSubscriptionAccessModule();
+  // RevenueCat on the device answered: no active entitlement.
+  assert.equal(
+    resolveSubscriptionStatusView({ client: clientState(), server: { status: "loading" } }),
+    VIEWS.FREE
+  );
+  // The device check failed, but the server checked RevenueCat: Free.
+  assert.equal(
+    resolveSubscriptionStatusView({
+      client: clientState({ isReady: false, statusCheckError: "RevenueCat took too long" }),
+      server: { status: "ready", access: { tier: "free" } },
+    }),
+    VIEWS.FREE
+  );
+});
+
+test("verified Premium from either check is shown, never assumed", () => {
+  const { resolveSubscriptionStatusView, SUBSCRIPTION_STATUS_VIEWS: VIEWS } =
+    loadSubscriptionAccessModule();
+  assert.equal(
+    resolveSubscriptionStatusView({
+      client: clientState({ premiumActive: true }),
+      server: { status: "error" },
+    }),
+    VIEWS.PREMIUM
+  );
+  assert.equal(
+    resolveSubscriptionStatusView({
+      client: clientState({ isReady: false, statusCheckError: "offline" }),
+      server: { status: "ready", access: { tier: "premium" } },
+    }),
+    VIEWS.PREMIUM
+  );
+  // A failed request is never Premium (or Free).
+  assert.equal(
+    resolveSubscriptionStatusView({
+      client: clientState({ isReady: false, statusCheckError: "offline" }),
+      server: { status: "error", access: null },
+    }),
+    VIEWS.UNAVAILABLE
+  );
+});
+
+test("the warning only shows when neither check succeeded, and waits while one is running", () => {
+  const { resolveSubscriptionStatusView, SUBSCRIPTION_STATUS_VIEWS: VIEWS } =
+    loadSubscriptionAccessModule();
+  const failedClient = clientState({ isReady: false, configurationError: "Missing RevenueCat key" });
+  assert.equal(
+    resolveSubscriptionStatusView({ client: failedClient, server: { status: "loading" } }),
+    VIEWS.CHECKING
+  );
+  assert.equal(
+    resolveSubscriptionStatusView({ client: failedClient, server: { status: "error" } }),
+    VIEWS.UNAVAILABLE
+  );
+  // Still checking on the device and the server hasn't answered.
+  assert.equal(
+    resolveSubscriptionStatusView({
+      client: clientState({ isReady: false, isLoading: true }),
+      server: { status: "idle" },
+    }),
+    VIEWS.CHECKING
+  );
+});
+
+test("a failed device check is temporary: it resolves without blocking and clears on success", () => {
+  const { resolveRevenueCatAccessState } = loadSubscriptionAccessModule();
+  const failed = resolveRevenueCatAccessState({
+    isReady: false,
+    isLoading: false,
+    statusCheckError: "RevenueCat took too long to refresh subscription status.",
+  });
+  assert.equal(failed.isResolved, true);
+  assert.equal(failed.hasActiveAccess, false);
+  assert.equal(failed.reason, "status_check_failed");
+
+  // Once a retry succeeds the provider is ready again and the error no
+  // longer counts.
+  const recovered = resolveRevenueCatAccessState({
+    isReady: true,
+    isLoading: false,
+    statusCheckError: "RevenueCat took too long to refresh subscription status.",
+  });
+  assert.equal(recovered.reason, "missing_or_inactive_entitlement");
+});
+
+test("the provider retries failed checks and keeps offerings out of the status timeout", () => {
+  const provider = readFileSync(
+    new URL("../../features/subscriptions/RevenueCatProvider.jsx", import.meta.url),
+    "utf8"
+  );
+  // Offerings have their own timeout and can't fail the status check.
+  assert.match(provider, /const offeringsPromise = withRevenueCatTimeout\(\s*revenueCatSdk\.Purchases\.getOfferings\(\)/u);
+  assert.match(
+    provider,
+    /Promise\.all\(\[\s*revenueCatSdk\.Purchases\.getCustomerInfo\(\),\s*revenueCatSdk\.Purchases\.getAppUserID\(\),\s*\]\)/u
+  );
+  // A successful check clears the earlier failure.
+  assert.match(provider, /setStatusCheckError\(""\);\s*if \(hasConfiguredRef\.current\) setIsReady\(true\);/u);
+  // Once configured, a failed first check is a status error, not a
+  // configuration error, and it is retried on a timer and on foreground.
+  assert.match(provider, /if \(hasConfiguredRef\.current\) \{\s*setStatusCheckError\(message\);/u);
+  assert.match(provider, /setTimeout\(retry, REVENUECAT_STATUS_RETRY_DELAY_MS\)/u);
+  // A purchase made before sign-up is moved to the new account.
+  assert.match(provider, /if \(purchasedBeforeSignIn && !isPremiumActive\(result\.customerInfo\)\) \{\s*await syncPurchasesQuietly\(\);/u);
+});
+
+test("Settings shows the combined status and its retry asks both RevenueCat and the server", () => {
+  const card = readFileSync(
+    new URL("../../features/subscriptions/components/PremiumSettingsCard.jsx", import.meta.url),
+    "utf8"
+  );
+  assert.match(card, /subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS\.UNAVAILABLE/u);
+  assert.doesNotMatch(card, /if \(configurationError\)/u);
+  const hook = readFileSync(
+    new URL("../../features/subscriptions/useSubscriptionAccess.js", import.meta.url),
+    "utf8"
+  );
+  assert.match(hook, /refreshAccountAccess\(\{ force: true, refreshEntitlement: true \}\)/u);
+  // The device's answer only counts once RevenueCat has switched to this account.
+  assert.match(hook, /revenueCat\.appUserId === accessAccountId/u);
+});
+
+test("subscription access doesn't re-render its screens on every navigation", () => {
+  const hook = readFileSync(
+    new URL("../../features/subscriptions/useSubscriptionAccess.js", import.meta.url),
+    "utf8"
+  );
+  const body = hook.slice(hook.indexOf("export function useSubscriptionAccess()"));
+  // Route hooks re-render every caller on each route change; only the
+  // temporary before-fix comparison may call them, and it is off.
+  assert.doesNotMatch(body, /useSegments\(|usePathname\(|useGlobalSearchParams\(/u);
+  assert.match(hook, /const useRouteSubscriptionBeforeFix = TAP_TIMING_BEFORE_FIX\s*\?/u);
+  const timing = readFileSync(new URL("../../src/lib/tapTiming.js", import.meta.url), "utf8");
+  assert.match(timing, /export const TAP_TIMING_BEFORE_FIX = ENABLED && false;/u);
+  // The fallback paywall route still blocks a second paywall, via its own flag.
+  assert.match(body, /if \(subscriptionPaywallRouteActive\) \{/u);
+  const paywallScreen = readFileSync(
+    new URL("../../src/features/onboarding/OnboardingPaywallScreen.jsx", import.meta.url),
+    "utf8"
+  );
+  assert.match(
+    paywallScreen,
+    /if \(!returnsToApp\) return undefined;\s*setSubscriptionPaywallRouteActive\(true\);\s*return \(\) => setSubscriptionPaywallRouteActive\(false\);/u
+  );
+});
+
+test("a Premium button opens the paywall without re-checking purchases first", () => {
+  const hook = readFileSync(
+    new URL("../../features/subscriptions/useSubscriptionAccess.js", import.meta.url),
+    "utf8"
+  );
+  assert.match(
+    hook,
+    /presentPremiumPaywall\(\{\s*ifNeeded: false,\s*offering,\s*checkExistingSubscription: TAP_TIMING_BEFORE_FIX,\s*refreshBeforePresenting: TAP_TIMING_BEFORE_FIX,/u
+  );
+  // Still one paywall at a time (premiumTapGate.test.mjs covers the guard).
+  assert.match(hook, /return premiumTapGate\.openPaywall\(\{\s*replace,\s*onAccess,\s*present: presentSubscriptionPaywall,/u);
+  const provider = readFileSync(
+    new URL("../../features/subscriptions/RevenueCatProvider.jsx", import.meta.url),
+    "utf8"
+  );
+  // Without the refresh it only waits for an account switch in progress, so
+  // a purchase goes to the signed-in account, and skips the paywall if that
+  // switch showed Premium.
+  assert.match(
+    provider,
+    /\} else if \(refreshBeforePresenting\) \{\s*const preparedState = await prepareSubscriptionAccess\(\);/u
+  );
+  assert.match(
+    provider,
+    /\} else if \(identitySyncPromiseRef\.current\) \{[\s\S]*?await identitySyncPromiseRef\.current;\s*if \(isPremiumActive\(latestCustomerInfoRef\.current\)\) \{[\s\S]*?return true;/u
+  );
+  // Other callers (the onboarding offer, ensurePremiumAccess) keep the refresh.
+  assert.match(provider, /refreshBeforePresenting = true,/u);
+  // A purchase or restore still re-checks before unlocking.
+  assert.match(
+    provider,
+    /paywallResult === revenueCatSdk\.PAYWALL_RESULT\.RESTORED\s*\) \{\s*const nextCustomerState = await refreshState\(\{\s*silent: true,\s*invalidateCustomerInfo: true,/u
+  );
+  assert.match(hook, /if \(unlocked\) \{[\s\S]*?await refreshAccountAccess\(\{ force: true, refreshEntitlement: true \}\);/u);
 });

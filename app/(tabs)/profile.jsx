@@ -213,7 +213,7 @@ function MeMenuRow({ item, showBorder }) {
 
 export default function ProfileScreen() {
   const { segment } = useLocalSearchParams();
-  const { hasActiveAccess, requireSubscriptionAccess } = useSubscriptionAccess();
+  const { hasActiveAccess, runWithSubscriptionAccess } = useSubscriptionAccess();
   const { accountId, profile, profileStatus } = usePublicStackState();
   const supplements = useSupplementsStore((s) => s.supplements);
   const stackCount = useMemo(
@@ -230,10 +230,8 @@ export default function ProfileScreen() {
     router.push(getMeCompatibilityHref(legacySegment));
   }, [legacySegment]);
 
-  const openPremiumRoute = (actionName, href) => {
-    if (!requireSubscriptionAccess(actionName)) return;
-    router.push(href);
-  };
+  const openPremiumRoute = (actionName, href) =>
+    runWithSubscriptionAccess(actionName, () => router.push(href));
 
   const menuItems = [
     {

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   ACCESS_ERROR_CODES,
   buildAccessResponse,
   ENTITLEMENT_CACHE_FRESH_MS,
   ENTITLEMENT_CACHE_STALE_MAX_MS,
+  interpretRecoveryAttempt,
   interpretScanAdmission,
   resolveTierDecision,
+  SCAN_RECOVERY_MAX_ATTEMPTS,
+  SCAN_RECOVERY_MONTHLY_LIMIT,
 } from "../../supabase/functions/_shared/access-policy.js";
 import { createAccountAccessHandler } from "../../supabase/functions/_shared/account-access-handler.js";
 import { createScanBarcodeHandler } from "../../supabase/functions/_shared/scan-barcode-handler.js";
@@ -97,8 +101,9 @@ function createScanHarness({
   catalog = { found: false, hasIngredients: false },
   providers = { status: "not_found", attempts: [] },
   quota = { ok: true },
+  grantResult = { status: "recovery", usage: { used: 0, reserved: 0, remaining: 3 } },
 } = {}) {
-  const calls = { admit: [], finalize: [], release: [], providers: [], catalog: [], tier: 0 };
+  const calls = { admit: [], finalize: [], release: [], providers: [], catalog: [], grant: [], tier: 0 };
   const handler = createScanBarcodeHandler({
     authenticate: async () => ({ ok: true, user: { id: USER } }),
     enforceQuota: async () => quota,
@@ -118,6 +123,11 @@ function createScanHarness({
     release: async (args) => {
       calls.release.push(args);
       return { status: "released" };
+    },
+    grantRecovery: async (args) => {
+      calls.grant.push(args);
+      if (grantResult instanceof Error) throw grantResult;
+      return grantResult;
     },
     findCatalogProduct: async (candidates) => {
       calls.catalog.push(candidates);
@@ -144,6 +154,7 @@ function createScanHarness({
 
 const begin = { action: "begin", operationId: OPERATION, barcode: BARCODE, barcodeType: "ean13" };
 const lookup = { ...begin, action: "lookup" };
+const recover = { ...begin, action: "recover" };
 
 test("a catalogue hit is a successful scan, finalised by the server", async () => {
   const { calls, send } = createScanHarness({ catalog: { found: true, hasIngredients: true } });
@@ -316,4 +327,195 @@ test("account access is 503 (not free) when the tier can't be verified", async (
   );
   assert.equal(response.status, 503);
   assert.equal((await response.json()).code, "access_temporarily_unavailable");
+});
+
+/* ---------- Adding a missing product is free ---------- */
+test("a genuine miss converts the held scan into a free recovery, decided by the server", async () => {
+  const miss = createScanHarness();
+  const response = await miss.send(lookup);
+  assert.equal(response.json.status, "not_found");
+  assert.equal(response.json.recovery, "recovery");
+  assert.deepEqual(miss.calls.grant, [
+    { userId: USER, operationId: OPERATION, resourceKey: `barcode:${BARCODE}`, reason: "not_found" },
+  ]);
+  // The server re-checked its own catalogue before granting.
+  assert.equal(miss.calls.catalog.length, 1);
+  assert.equal(miss.calls.finalize.length, 0);
+  // The usage returned is the post-grant usage (the scan is no longer held).
+  assert.equal(response.json.usage.remaining, 3);
+});
+
+test("a provider product without label text can be completed with photos for free", async () => {
+  const noLabel = createScanHarness({
+    providers: { status: "found", provider: "go_upc", product: { productName: "X", ingredientsText: "" } },
+  });
+  const response = await noLabel.send(lookup);
+  assert.equal(response.json.status, "found");
+  assert.equal(response.json.recovery, "recovery");
+  assert.equal(noLabel.calls.grant[0].reason, "no_label_text");
+  assert.equal(noLabel.calls.finalize.length, 0);
+});
+
+test("no recovery when SUPPRO's catalogue already has the product's label", async () => {
+  const known = createScanHarness({ catalog: { found: true, hasIngredients: true } });
+  const viaLookup = await known.send(lookup);
+  assert.equal(viaLookup.json.recovery, undefined);
+  const viaRecover = await known.send(recover);
+  assert.equal(viaRecover.json.status, "not_eligible");
+  assert.equal(known.calls.grant.length, 0);
+});
+
+test("recover re-checks the miss itself; a found label or an outage never grants it", async () => {
+  const miss = createScanHarness();
+  const granted = await miss.send(recover);
+  assert.equal(granted.json.status, "recovery");
+  assert.equal(miss.calls.providers.length, 1);
+  assert.equal(miss.calls.providers[0].purpose, "product");
+  assert.equal(miss.calls.grant[0].reason, "not_found");
+
+  const found = createScanHarness({
+    providers: { status: "found", provider: "healthcare_api", product: { productName: "X", ingredientsText: "Zinc" } },
+  });
+  assert.equal((await found.send(recover)).json.status, "not_eligible");
+  assert.equal(found.calls.grant.length, 0);
+
+  const outage = createScanHarness({ providers: { status: "unavailable", attempts: [] } });
+  const unavailable = await outage.send(recover);
+  assert.equal(unavailable.status, 503);
+  assert.equal(outage.calls.grant.length, 0);
+});
+
+test("there is no client-controlled way to skip the allowance", async () => {
+  // Extra fields are ignored: a catalogue hit is still a charged scan.
+  const { calls, send } = createScanHarness({ catalog: { found: true, hasIngredients: true } });
+  const response = await send({ ...begin, skipAllowance: true, recovery: true, free: true });
+  assert.equal(response.json.status, "succeeded");
+  assert.equal(calls.finalize.length, 1);
+  assert.equal(calls.grant.length, 0);
+  // "recover" can't be pointed at an image lookup or a finished scan.
+  const done = createScanHarness({ admission: { status: "already_succeeded", result: { source: "catalog" } } });
+  assert.equal((await done.send(recover)).json.status, "succeeded");
+  assert.equal(done.calls.grant.length, 0);
+  const image = createScanHarness();
+  await image.send({ ...lookup, purpose: "image" });
+  assert.equal(image.calls.grant.length, 0);
+});
+
+test("retrying or reopening a recovery is idempotent and never charges", async () => {
+  const open = createScanHarness({
+    admission: { status: "recovery", usage: { used: 1, reserved: 0, remaining: 2 } },
+  });
+  for (const body of [recover, recover, lookup, { ...begin, action: "complete", source: "provider" }]) {
+    const response = await open.send(body);
+    assert.equal(response.status, 200);
+  }
+  assert.equal(open.calls.finalize.length, 0, "a recovery is never finalised as a scan");
+  assert.equal(open.calls.grant.length, 0, "an open recovery isn't granted twice");
+  assert.equal(open.calls.providers.length, 1, "only the explicit lookup reached the providers");
+  // Leaving the flow releases it like any held scan.
+  const released = await open.send({ action: "release", operationId: OPERATION });
+  assert.equal(released.json.status, "released");
+});
+
+test("Premium scans need no recovery", async () => {
+  const premium = createScanHarness({ tier: { ok: true, tier: "premium" }, admission: { status: "not_recorded" } });
+  assert.equal((await premium.send(recover)).json.status, "unmetered");
+  assert.equal(premium.calls.grant.length, 0);
+});
+
+/* ---------- The monthly limit for adding products ---------- */
+const LIMIT_REACHED = {
+  status: "recovery_limit",
+  // The database released the held scan: the allowance is as before the scan.
+  recoveries: { limit: 10, used: 10, remaining: 0, resetsAt: "2027-01-01T00:00:00+00:00" },
+  usage: { limit: 3, used: 1, reserved: 0, remaining: 2, resetsAt: "2027-01-01T00:00:00+00:00" },
+};
+
+test("at the monthly limit a confirmed miss reports the server's allowance and is never charged", async () => {
+  for (const [body, providers] of [
+    [lookup, { status: "not_found", attempts: [] }],
+    [lookup, { status: "found", provider: "go_upc", product: { productName: "X", ingredientsText: "" } }],
+    [recover, { status: "not_found", attempts: [] }],
+  ]) {
+    const capped = createScanHarness({ grantResult: LIMIT_REACHED, providers });
+    const response = await capped.send(body);
+    assert.equal(response.status, 200);
+    assert.equal(body.action === "recover" ? response.json.status : response.json.recovery, "recovery_limit");
+    assert.deepEqual(response.json.recoveries, LIMIT_REACHED.recoveries);
+    // The usage shown is the allowance unchanged by this failed scan.
+    assert.deepEqual(response.json.usage, LIMIT_REACHED.usage);
+    assert.equal(capped.calls.finalize.length, 0, "the failed scan is not finalised");
+  }
+});
+
+test("an operation closed by the limit refuses lookups and photos without charging or paywalling", async () => {
+  const closed = createScanHarness({
+    admission: {
+      status: "recovery_limit",
+      recoveries: LIMIT_REACHED.recoveries,
+      usage: LIMIT_REACHED.usage,
+    },
+  });
+  for (const body of [lookup, recover, { ...begin, action: "complete", source: "dsld" }]) {
+    const response = await closed.send(body);
+    assert.equal(response.status, 429);
+    assert.equal(response.json.code, "scan_recovery_limit");
+    assert.deepEqual(response.json.recoveries, LIMIT_REACHED.recoveries);
+    assert.equal(response.json.usage.remaining, 2);
+  }
+  assert.equal(closed.calls.finalize.length, 0);
+  assert.equal(closed.calls.providers.length, 0);
+  // The photo function uses the same mapping: a refusal, never a paywall.
+  const photo = interpretScanAdmission({ status: "recovery_limit", recoveries: LIMIT_REACHED.recoveries });
+  assert.equal(photo.action, "reject");
+  assert.equal(photo.status, 429);
+  assert.notEqual(photo.body.code, "scan_quota_exceeded");
+  assert.match(photo.body.error, /didn't use one of your free scans/u);
+});
+
+test("a failed grant during lookup doesn't fail the lookup", async () => {
+  const flaky = createScanHarness({ grantResult: new Error("db down") });
+  const response = await flaky.send(lookup);
+  assert.equal(response.status, 200);
+  assert.equal(response.json.status, "not_found");
+  assert.equal(response.json.recovery, undefined);
+});
+
+test("recovery admissions proceed unmetered; exhausted attempts never look like a used scan", () => {
+  assert.deepEqual(interpretScanAdmission({ status: "recovery" }), {
+    action: "proceed",
+    metered: false,
+    recovery: true,
+  });
+  assert.equal(interpretRecoveryAttempt({ status: "recovery" }).action, "proceed");
+  const exhausted = interpretRecoveryAttempt({ status: "recovery_exhausted" });
+  assert.equal(exhausted.status, 429);
+  assert.equal(exhausted.body.code, "scan_recovery_exhausted");
+  assert.notEqual(exhausted.body.code, "scan_quota_exceeded");
+  assert.equal(interpretRecoveryAttempt({ status: "operation_closed" }).body.code, "operation_closed");
+  assert.ok(SCAN_RECOVERY_MAX_ATTEMPTS >= 3);
+  assert.ok(SCAN_RECOVERY_MONTHLY_LIMIT >= 3);
+});
+
+test("photo-assisted addition counts a recovery attempt before any OCR and is never finalised", () => {
+  const photos = readFileSync(
+    new URL("../../supabase/functions/scan-supplement-photos/index.ts", import.meta.url),
+    "utf8"
+  );
+  const attemptIndex = photos.indexOf("await recordScanRecoveryAttempt(adminSupabase");
+  const ocrIndex = photos.indexOf("await tryFetchAzureIngredientPanelOcr(");
+  assert.ok(attemptIndex > 0 && attemptIndex < ocrIndex);
+  // Only metered (reserved) scans are finalised; a recovery admission isn't.
+  assert.match(photos, /meteredScan =\s*scanAdmission\.action === "proceed" && scanAdmission\.metered === true;/u);
+  assert.match(photos, /if \(meteredScan\) \{\s*const finalized = await finalizeMonthlyUsage/u);
+});
+
+test("the app asks for the recovery and waits for it before sending photos", () => {
+  const store = readFileSync(new URL("../../features/scanner/store.js", import.meta.url), "utf8");
+  const waitIndex = store.indexOf("await requestScanRecovery({\n        operationId: currentState.scanOperationId");
+  const sendIndex = store.indexOf("const extraction = await scanSupplementPhotos(");
+  assert.ok(waitIndex > 0 && waitIndex < sendIndex);
+  const api = readFileSync(new URL("../../src/data/scanBarcodeApi.js", import.meta.url), "utf8");
+  assert.match(api, /action: "recover"/u);
+  assert.doesNotMatch(api, /skipAllowance|free: true/u);
 });

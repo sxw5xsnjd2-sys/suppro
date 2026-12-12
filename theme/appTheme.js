@@ -21,19 +21,33 @@ export const appTheme = {
     progressPillHeight: 30,
   },
   tabBar: {
-    baseHeight: 54,
-    horizontalPadding: 6,
-    itemHorizontalPadding: 6,
-    itemGap: 6,
+    // Floating pill over the tab screens: top gap + pill + max(bottom inset -
+    // overlap, min gap) = 88 with a 34pt home indicator. See
+    // components/common/layout/floatingTabBar.js.
+    pillHeight: 56,
+    pillPadding: 5,
+    pillTopGap: 10,
+    pillSideMargin: 16,
+    pillInsetOverlap: 12,
+    pillMinBottomGap: 12,
+    pillBackground: "#FFFFFF",
+    pillBorderColor: "rgba(31,46,82,0.08)",
+    // Behind the floating pill, over the content scrolling beneath it.
+    fadeColors: ["rgba(245,241,238,0)", "rgba(245,241,238,0.9)"],
+    activeItemBackground: "#F1EEFA",
+    itemHorizontalPadding: 4,
+    itemGap: 3,
     iconSize: 18,
     labelSize: 11,
-    borderColor: "#EFEFEF",
     activeLabelColor: "#000000",
     inactiveLabelColor: "#607A8C",
-    scanButtonSize: 60,
+    scanButtonSize: 72,
+    scanButtonRingWidth: 4,
+    // How far the scan button rises above the pill's top edge.
+    scanButtonLift: 30,
+    scanButtonShadowColor: "#4B3FA8",
     scanButtonIconSize: 16,
     scanButtonIconThickness: 2.5,
-    scanButtonTopOffset: 21,
     scanButtonGradient: primaryAccentGradient,
     scanButtonBorderColor: "rgba(0,34,20,0.08)",
     // Backward-compatible aliases still used by existing gradients elsewhere.

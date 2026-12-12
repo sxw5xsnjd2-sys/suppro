@@ -156,16 +156,18 @@ function BenefitListItem({
         isProductRanking ? "product" : "active ingredient"
       } rankings for ${item.label}.`}
       onPress={() => {
-        if (!requireSubscriptionAccess("benefit_ranking")) {
-          return;
+        const openRanking = () =>
+          router.push({
+            pathname: "/benefit-ranking",
+            params: isProductRanking
+              ? { label: item.label, entity: BENEFIT_RANKING_ENTITY_TYPES.PRODUCT }
+              : { label: item.label },
+          });
+        // Opens later too: once a loading status says Premium, or after a
+        // verified purchase from the paywall this tap opens.
+        if (requireSubscriptionAccess("benefit_ranking", { onAccess: openRanking })) {
+          openRanking();
         }
-
-        router.push({
-          pathname: "/benefit-ranking",
-          params: isProductRanking
-            ? { label: item.label, entity: BENEFIT_RANKING_ENTITY_TYPES.PRODUCT }
-            : { label: item.label },
-        });
       }}
       style={({ pressed }) => [
         styles.benefitItem,

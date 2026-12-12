@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   admitMonthlyUsage,
   finalizeMonthlyUsage,
+  grantScanRecovery,
   releaseMonthlyUsage,
   resolveAccountTier,
 } from "../_shared/access.ts";
@@ -63,6 +64,13 @@ const handler = createScanBarcodeHandler({
     }),
   release: ({ userId, operationId }) =>
     releaseMonthlyUsage(adminSupabase, { userId, operationId }),
+  grantRecovery: ({ userId, operationId, resourceKey, reason }) =>
+    grantScanRecovery(adminSupabase, {
+      userId,
+      operationId,
+      resourceKey,
+      reason,
+    }),
   findCatalogProduct: async (barcodes: string[]) => {
     const { data, error } = await adminSupabase
       .from("supplement_products_master")
