@@ -81,18 +81,17 @@ export const BENEFIT_ICON_NUDGE = {
   "Immune health": 2,
 };
 
+// Medal finishes live in the theme (appTheme.metals).
 export const SOLID_METAL_COLORS = {
-  gold: appTheme.colors.evidenceBadge,
-  silver: "#A9B4C7",
-  bronze: "#C96B27",
+  gold: appTheme.metals.gold.solid,
+  silver: appTheme.metals.silver.solid,
+  bronze: appTheme.metals.bronze.solid,
 };
 
-const GOLD_SHEEN_LOCATIONS = [0.30985, 0.47574, 0.63187, 0.7392, 0.81727];
-
 export const METAL_BADGE_GRADIENTS = {
-  gold: appTheme.gradients.evidenceBadge,
-  silver: ["#DCE4EF", "#EEF3F9", "#F7FAFE", "#D7E0EB", "#B4C0D0"],
-  bronze: ["#D99B67", "#E7B88D", "#F3D8BE", "#C9844C", "#B06831"],
+  gold: appTheme.metals.gold.gradient,
+  silver: appTheme.metals.silver.gradient,
+  bronze: appTheme.metals.bronze.gradient,
 };
 
 export const BENEFIT_RANK = {
@@ -102,9 +101,9 @@ export const BENEFIT_RANK = {
 };
 
 export const METAL_BADGE_LOCATIONS = {
-  gold: GOLD_SHEEN_LOCATIONS,
-  silver: [0.18, 0.38, 0.52, 0.72, 0.92],
-  bronze: [0.18, 0.4, 0.54, 0.74, 0.92],
+  gold: appTheme.metals.locations,
+  silver: appTheme.metals.locations,
+  bronze: appTheme.metals.locations,
 };
 
 export function getBenefitIconComponent(label) {

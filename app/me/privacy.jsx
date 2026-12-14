@@ -609,7 +609,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: appTheme.colors.surfaceMuted,
+    backgroundColor: appTheme.colors.accentSoft,
   },
   rowCopy: {
     flex: 1,

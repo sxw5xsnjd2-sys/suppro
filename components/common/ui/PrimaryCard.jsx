@@ -1,7 +1,10 @@
 import React from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { appTheme, shadows } from "@/theme";
 
+// variant="accent" is a highlight card on the brand gradient (the AI summary's
+// look); default and muted are the everyday cards.
 export function PrimaryCard({
   children,
   style,
@@ -13,6 +16,22 @@ export function PrimaryCard({
   ...rest
 }) {
   const cardStyles = [styles.card, variantStyles[variant], style];
+  const fill =
+    variant === "accent" ? (
+      <LinearGradient
+        pointerEvents="none"
+        colors={appTheme.gradients.accent}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[
+          styles.accentFill,
+          {
+            borderRadius:
+              StyleSheet.flatten(style)?.borderRadius ?? appTheme.card.radius,
+          },
+        ]}
+      />
+    ) : null;
 
   if (onPress || onLongPress) {
     return (
@@ -28,6 +47,7 @@ export function PrimaryCard({
           pressed && pressedStyle,
         ]}
       >
+        {fill}
         {children}
       </Pressable>
     );
@@ -35,6 +55,7 @@ export function PrimaryCard({
 
   return (
     <View {...rest} style={cardStyles}>
+      {fill}
       {children}
     </View>
   );
@@ -44,12 +65,18 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: appTheme.colors.surface,
     borderRadius: appTheme.card.radius,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccentSoft,
     paddingHorizontal: appTheme.card.padding,
     paddingVertical: appTheme.card.padding,
     ...shadows.card,
   },
   pressed: {
     opacity: appTheme.card.pressedOpacity,
+    transform: [{ scale: 0.985 }],
+  },
+  accentFill: {
+    ...StyleSheet.absoluteFillObject,
   },
 });
 
@@ -59,8 +86,9 @@ const variantStyles = StyleSheet.create({
     backgroundColor: appTheme.colors.surfaceMuted,
   },
   accent: {
-    backgroundColor: appTheme.colors.surfaceAccent,
+    backgroundColor: "transparent",
     borderWidth: 1,
-    borderColor: "rgba(20,20,20,0.08)",
+    borderColor: appTheme.colors.borderAccent,
+    ...shadows.accent,
   },
 });

@@ -55,7 +55,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   pressed: {
-    opacity: 0.72,
+    opacity: 0.86,
+    transform: [{ scale: 0.97 }],
   },
   content: {
     position: "relative",
@@ -78,17 +79,22 @@ const variantStyles = StyleSheet.create({
   ghost: {
     backgroundColor: "transparent",
   },
+  // White floating controls, like the tab bar pill and header buttons.
   overlay: {
-    backgroundColor: appTheme.colors.surfaceOverlay,
+    backgroundColor: appTheme.colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccent,
+    ...shadows.floating,
   },
   accent: {
     backgroundColor: "transparent",
     borderWidth: 1,
-    borderColor: "rgba(20,20,20,0.08)",
-    ...shadows.card,
+    borderColor: appTheme.colors.borderAccent,
+    ...shadows.floating,
   },
   primary: {
-    backgroundColor: appTheme.colors.textStrong,
+    backgroundColor: appTheme.colors.textPrimary,
+    ...shadows.floating,
   },
   danger: {
     backgroundColor: appTheme.colors.danger,

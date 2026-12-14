@@ -459,6 +459,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: appTheme.colors.accentSoft,
   },
   itemLabel: {
     flex: 1,

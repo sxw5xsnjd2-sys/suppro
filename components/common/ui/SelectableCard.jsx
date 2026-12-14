@@ -71,8 +71,8 @@ const styles = StyleSheet.create({
   },
   cardSelected: {
     backgroundColor: "transparent",
-    borderColor: "rgba(20,20,20,0.16)",
-    ...shadows.card,
+    borderColor: appTheme.colors.borderAccent,
+    ...shadows.accent,
   },
   cardDisabled: {
     opacity: 0.45,

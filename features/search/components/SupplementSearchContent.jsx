@@ -45,7 +45,7 @@ import { useSearchResolutionStore } from "@/features/search/resolutionStore";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
 import { resolveBackNavigationAction } from "@/features/subscriptions/accessPolicy";
 import { CATALOG_TYPES } from "@/features/supplements/catalog";
-import { appTheme, spacing, typography } from "@/theme";
+import { appTheme, shadows, spacing, typography } from "@/theme";
 import { createUserCustomSupplement } from "@src/data/searchSupplementCatalog";
 import {
   canonicalizeSearchProductSelection,
@@ -749,9 +749,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     minHeight: 48,
     borderRadius: 999,
-    backgroundColor: "rgba(255,255,255,0.94)",
-    borderWidth: 1,
-    borderColor: appTheme.colors.borderSubtle,
+    backgroundColor: appTheme.colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccent,
+    ...shadows.floating,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },

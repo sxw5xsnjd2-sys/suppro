@@ -51,7 +51,9 @@ const styles = StyleSheet.create({
 
 const toneStyles = StyleSheet.create({
   neutral: {
-    backgroundColor: appTheme.colors.surfaceMuted,
+    backgroundColor: appTheme.colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccent,
   },
   success: {
     backgroundColor: appTheme.colors.success,
