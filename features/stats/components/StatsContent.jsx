@@ -1,17 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import Svg, { Circle } from "react-native-svg";
-import { SectionTitle } from "@/components/common/ui";
-import { appTheme, spacing, typography } from "@/theme";
+import { LinearGradient } from "expo-linear-gradient";
+import Svg, {
+  Circle,
+  Defs,
+  LinearGradient as SvgLinearGradient,
+  Stop,
+} from "react-native-svg";
+import {
+  PrimaryCard,
+  SectionTitle,
+  SegmentedControl,
+} from "@/components/common/ui";
+import { appTheme, shadows, spacing, typography } from "@/theme";
 import { useSupplementsStore } from "@/features/supplements/store";
 import { useHealthStore } from "@/features/health/store";
 import { getEffectiveEntries } from "@/features/health/selectors";
@@ -25,40 +28,26 @@ const PERIOD_FILTERS = [
   { key: "monthly", label: "Monthly", days: 30 },
 ];
 
-const ADHERENCE_ARC_SIZE = 140;
-const ADHERENCE_ARC_STROKE = 10;
+const PERIOD_OPTIONS = PERIOD_FILTERS.map((filter) => ({
+  key: filter.key,
+  label: filter.label,
+  accessibilityLabel: `Show ${filter.label.toLowerCase()} stats`,
+}));
+
+const ADHERENCE_ARC_SIZE = 148;
+const ADHERENCE_ARC_STROKE = 12;
 const ADHERENCE_ARC_RADIUS =
   (ADHERENCE_ARC_SIZE - ADHERENCE_ARC_STROKE) / 2;
 const ADHERENCE_ARC_CIRCUMFERENCE = 2 * Math.PI * ADHERENCE_ARC_RADIUS;
-const ADHERENCE_ROSE = "#A6685B";
-const ADHERENCE_CHIP_BG = "rgba(232,204,224,0.32)";
-const GLASS_CARD_BORDER = "rgba(255,255,255,0.8)";
-const GLASS_CARD_BG = "rgba(255,255,255,0.7)";
-const INSET_DIVIDER = "rgba(26,24,32,0.05)";
-const EMPTY_MUTED = "#8B8595";
-const METRIC_LABEL_MUTED = "#A19BAB";
 
+// Evidence tiers wear the medal finishes used across the app; health trends
+// use the soft positive and caution tones.
 const tierToneConfig = {
-  high: {
-    badgeBg: "#E5F1E2",
-    accent: "#3D8A53",
-  },
-  good: {
-    badgeBg: "#F8E8D2",
-    accent: "#A8742B",
-  },
-  poor: {
-    badgeBg: "#F8DDD2",
-    accent: "#A6685B",
-  },
-  up: {
-    badgeBg: "#E5F1E2",
-    accent: "#3D8A53",
-  },
-  down: {
-    badgeBg: "#F8DDD2",
-    accent: "#A6685B",
-  },
+  high: { metal: "gold" },
+  good: { metal: "silver" },
+  poor: { metal: "bronze" },
+  up: appTheme.tones.positive,
+  down: appTheme.tones.caution,
 };
 
 function toISODate(date) {
@@ -108,46 +97,13 @@ function evidenceBucketForScore(score) {
   return "poor";
 }
 
-function PeriodSelector({ period, onChange }) {
-  return (
-    <View
-      accessibilityRole="tablist"
-      accessibilityLabel="Stats period"
-      style={styles.filterRow}
-    >
-      {PERIOD_FILTERS.map((filter) => {
-        const active = period === filter.key;
-
-        return (
-          <Pressable
-            key={filter.key}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: active }}
-            accessibilityLabel={`Show ${filter.label.toLowerCase()} stats`}
-            onPress={() => onChange(filter.key)}
-            style={({ pressed }) => [
-              styles.filterChip,
-              active && styles.filterChipActive,
-              pressed && styles.filterChipPressed,
-            ]}
-          >
-            <Text
-              style={[styles.filterText, active && styles.filterTextActive]}
-            >
-              {filter.label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
 function AdherenceArc({ score, taken, planned }) {
   const progress = Math.min(Math.max(score, 0), 100) / 100;
   const strokeDashoffset =
     ADHERENCE_ARC_CIRCUMFERENCE * (1 - progress);
-  const doseCaption = `${taken}/${planned || 0} doses taken`;
+  const doseCaption = `${taken}/${planned || 0} doses`;
+  const center = ADHERENCE_ARC_SIZE / 2;
+  const [startColor, midColor, endColor] = appTheme.ring.colors;
 
   return (
     <View
@@ -161,31 +117,41 @@ function AdherenceArc({ score, taken, planned }) {
         height={ADHERENCE_ARC_SIZE}
         viewBox={`0 0 ${ADHERENCE_ARC_SIZE} ${ADHERENCE_ARC_SIZE}`}
       >
+        <Defs>
+          <SvgLinearGradient id="adherenceRing" x1="0" y1="0" x2="1" y2="1">
+            <Stop offset="0" stopColor={startColor} />
+            <Stop offset="0.55" stopColor={midColor} />
+            <Stop offset="1" stopColor={endColor} />
+          </SvgLinearGradient>
+        </Defs>
         <Circle
-          cx={ADHERENCE_ARC_SIZE / 2}
-          cy={ADHERENCE_ARC_SIZE / 2}
+          cx={center}
+          cy={center}
           r={ADHERENCE_ARC_RADIUS}
-          fill="none"
-          stroke="rgba(26,24,32,0.06)"
+          fill="rgba(255,255,255,0.55)"
+          stroke="rgba(255,255,255,0.85)"
           strokeWidth={ADHERENCE_ARC_STROKE}
         />
         {progress > 0 ? (
           <Circle
-            cx={ADHERENCE_ARC_SIZE / 2}
-            cy={ADHERENCE_ARC_SIZE / 2}
+            cx={center}
+            cy={center}
             r={ADHERENCE_ARC_RADIUS}
             fill="none"
-            stroke={ADHERENCE_ROSE}
+            stroke="url(#adherenceRing)"
             strokeWidth={ADHERENCE_ARC_STROKE}
             strokeLinecap="round"
             strokeDasharray={`${ADHERENCE_ARC_CIRCUMFERENCE} ${ADHERENCE_ARC_CIRCUMFERENCE}`}
             strokeDashoffset={strokeDashoffset}
-            transform={`rotate(-90 ${ADHERENCE_ARC_SIZE / 2} ${ADHERENCE_ARC_SIZE / 2})`}
+            transform={`rotate(-90 ${center} ${center})`}
           />
         ) : null}
       </Svg>
       <View pointerEvents="none" style={styles.adherenceArcCenter}>
-        <Text style={styles.adherenceArcValue}>{score}%</Text>
+        <Text style={styles.adherenceArcValue}>
+          {score}
+          <Text style={styles.adherenceArcPercent}>%</Text>
+        </Text>
         <Text style={styles.adherenceArcCaption}>{doseCaption}</Text>
       </View>
     </View>
@@ -210,7 +176,7 @@ function AdherenceMiniMetric({
       </View>
       {iconName ? (
         <View style={styles.adherenceGlyphChip}>
-          <Ionicons name={iconName} size={15} color={ADHERENCE_ROSE} />
+          <Ionicons name={iconName} size={15} color={appTheme.colors.accentInk} />
         </View>
       ) : null}
     </View>
@@ -237,6 +203,33 @@ function DensityCapsules({ count, color }) {
   );
 }
 
+// A count on a medal (evidence tiers) or a soft tone circle (trends).
+function TierBadge({ count, tone }) {
+  const metal = tone.metal ? appTheme.metals[tone.metal] : null;
+
+  if (metal) {
+    return (
+      <View style={[styles.tierBadgeShell, { shadowColor: metal.shadow }]}>
+        <LinearGradient
+          colors={metal.gradient}
+          locations={appTheme.metals.locations}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[styles.tierBadge, styles.tierBadgeMetal, { borderColor: metal.rim }]}
+        >
+          <Text style={[styles.tierBadgeValue, { color: metal.ink }]}>{count}</Text>
+        </LinearGradient>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.tierBadge, { backgroundColor: tone.soft }]}>
+      <Text style={[styles.tierBadgeValue, { color: tone.ink }]}>{count}</Text>
+    </View>
+  );
+}
+
 function QualitativeTierRow({
   title,
   detail,
@@ -246,29 +239,16 @@ function QualitativeTierRow({
   detailNumberOfLines,
 }) {
   const toneConfig = tierToneConfig[tone];
+  const markColor = toneConfig.metal
+    ? appTheme.metals[toneConfig.metal].solid
+    : toneConfig.ink;
 
   return (
     <View style={styles.qualitativeRow}>
-      <View
-        style={[
-          styles.qualitativeBadge,
-          { backgroundColor: toneConfig.badgeBg },
-        ]}
-      >
-        <Text
-          style={[
-            styles.qualitativeBadgeValue,
-            { color: toneConfig.accent },
-          ]}
-        >
-          {count}
-        </Text>
-      </View>
+      <TierBadge count={count} tone={toneConfig} />
 
       <View style={styles.qualitativeCopy}>
-        <Text style={[styles.qualitativeTitle, { color: toneConfig.accent }]}>
-          {title}
-        </Text>
+        <Text style={styles.qualitativeTitle}>{title}</Text>
         <Text
           numberOfLines={detailNumberOfLines}
           style={[
@@ -280,25 +260,23 @@ function QualitativeTierRow({
         </Text>
       </View>
 
-      <DensityCapsules count={count} color={toneConfig.accent} />
+      <DensityCapsules count={count} color={markColor} />
     </View>
   );
 }
 
 function InsetDivider() {
-  return (
-    <View style={styles.insetDividerWrap}>
-      <View style={styles.insetDivider} />
-    </View>
-  );
+  return <View style={styles.insetDivider} />;
 }
 
 function TrendStatCell({ label, value, arrow, tone }) {
   return (
-    <View style={styles.trendStatCell}>
-      <Text style={[styles.trendStatArrow, { color: tone }]}>{arrow}</Text>
+    <View style={[styles.trendStatCell, { backgroundColor: tone.soft }]}>
+      <View style={styles.trendStatIcon}>
+        <Text style={[styles.trendStatArrow, { color: tone.ink }]}>{arrow}</Text>
+      </View>
       <Text style={styles.trendStatValue}>{value}</Text>
-      <Text style={styles.trendStatLabel}>{label}</Text>
+      <Text style={[styles.trendStatLabel, { color: tone.ink }]}>{label}</Text>
     </View>
   );
 }
@@ -445,7 +423,13 @@ export function StatsContent() {
       : missedDelta < 0
       ? `${Math.abs(missedDelta)} fewer than previous period`
       : `${missedDelta} more than previous period`;
-  const missedTrendIsPositive = missedTrendText.startsWith("↓");
+  // Fewer missed doses than before is good news; more needs attention.
+  const missedTrendStyle =
+    missedDelta < 0
+      ? { color: appTheme.tones.positive.ink }
+      : missedDelta > 0
+      ? { color: appTheme.tones.caution.ink }
+      : null;
   const stacksAdherenceCard = width < 360;
 
   const streakStats = useMemo(() => {
@@ -552,27 +536,26 @@ export function StatsContent() {
 
   const content = (
     <>
-      <View style={styles.sectionBlock}>
-        <PeriodSelector period={period} onChange={setPeriod} />
-      </View>
-
-      <View style={styles.sectionDivider} />
+      <SegmentedControl
+        options={PERIOD_OPTIONS}
+        value={period}
+        onChange={setPeriod}
+        accessibilityLabel="Stats period"
+      />
 
       <View style={styles.sectionBlock}>
         <SectionTitle
           title="Adherence Overview"
           subtitle="How consistently you followed your routine in this period."
-          style={styles.sectionHeader}
         />
 
-        <View
+        <PrimaryCard
+          variant="accent"
           style={[
             styles.adherenceHeroCard,
             stacksAdherenceCard && styles.adherenceHeroCardStacked,
           ]}
         >
-          <View pointerEvents="none" style={styles.adherenceCardHighlight} />
-
           <View
             style={[
               styles.adherenceArcColumn,
@@ -592,34 +575,31 @@ export function StatsContent() {
               label="Missed doses"
               value={String(currentSummary.missed)}
               meta={missedTrendText}
-              metaStyle={
-                missedTrendIsPositive && styles.adherenceMetricMetaPositive
-              }
+              metaStyle={missedTrendStyle}
             />
+            <View style={styles.adherenceMetricDivider} />
             <AdherenceMiniMetric
               label="Current streak"
               value={`${streakStats.currentStreak} days`}
               iconName="flame"
             />
+            <View style={styles.adherenceMetricDivider} />
             <AdherenceMiniMetric
               label="Longest streak"
               value={`${streakStats.longestStreak} days`}
               iconName="sparkles"
             />
           </View>
-        </View>
+        </PrimaryCard>
       </View>
-
-      <View style={styles.sectionDivider} />
 
       <View style={styles.sectionBlock}>
         <SectionTitle
           title="Supplement Evidence"
           subtitle="How much of your active stack is backed by stronger evidence."
-          style={styles.sectionHeader}
         />
 
-        <View style={styles.glassCard}>
+        <PrimaryCard style={styles.listCard}>
           <QualitativeTierRow
             title="High Evidence"
             detail={
@@ -658,37 +638,34 @@ export function StatsContent() {
             empty={evidenceGroups.poor.length === 0}
             detailNumberOfLines={evidenceGroups.poor.length ? 2 : undefined}
           />
-        </View>
+        </PrimaryCard>
       </View>
-
-      <View style={styles.sectionDivider} />
 
       <View style={styles.sectionBlock}>
         <SectionTitle
           title="Health Metrics"
           subtitle="Trend direction across tracked metrics in this period."
-          style={styles.sectionHeader}
         />
 
-        <View style={styles.glassCard}>
+        <PrimaryCard style={styles.listCard}>
           <View style={styles.metricCountsGrid}>
             <TrendStatCell
-            label="Improved"
+              label="Improved"
               value={String(metricImprovement.improvedCount)}
               arrow="↗"
-              tone={tierToneConfig.up.accent}
+              tone={appTheme.tones.positive}
             />
             <TrendStatCell
-            label="Stable"
-            value={String(metricImprovement.stableCount)}
+              label="Stable"
+              value={String(metricImprovement.stableCount)}
               arrow="→"
-              tone={METRIC_LABEL_MUTED}
+              tone={appTheme.tones.neutral}
             />
             <TrendStatCell
-            label="Declined"
-            value={String(metricImprovement.declinedCount)}
+              label="Declined"
+              value={String(metricImprovement.declinedCount)}
               arrow="↘"
-              tone={tierToneConfig.down.accent}
+              tone={appTheme.tones.caution}
             />
           </View>
 
@@ -718,7 +695,7 @@ export function StatsContent() {
             empty={topDecliningMetrics.length === 0}
             detailNumberOfLines={topDecliningMetrics.length ? 3 : undefined}
           />
-        </View>
+        </PrimaryCard>
 
         {metricImprovement.textCount > 0 ? (
           <Text style={styles.helperText}>
@@ -741,87 +718,24 @@ export function StatsContent() {
 
 const styles = StyleSheet.create({
   sectionBlock: {
-    paddingVertical: spacing.xs,
-  },
-  sectionDivider: {
-    height: 1,
-    backgroundColor: appTheme.colors.borderSubtle,
-  },
-  sectionHeader: {
-    marginBottom: spacing.md,
-  },
-  filterRow: {
-    flexDirection: "row",
-    gap: spacing.sm,
-  },
-  filterChip: {
-    flex: 1,
-    minHeight: 44,
-    borderRadius: 999,
-    backgroundColor: appTheme.colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: appTheme.colors.borderSubtle,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  filterChipActive: {
-    backgroundColor: appTheme.colors.textStrong,
-    borderColor: appTheme.colors.textStrong,
-  },
-  filterChipPressed: {
-    opacity: 0.76,
-  },
-  filterText: {
-    fontSize: 14,
-    fontFamily: typography.fontFamily.headingSemiBold,
-    color: appTheme.colors.textStrong,
-  },
-  filterTextActive: {
-    color: "#FFFFFF",
+    gap: spacing.md,
+    marginTop: spacing.sm,
   },
   adherenceHeroCard: {
-    position: "relative",
     flexDirection: "row",
+    alignItems: "center",
     gap: spacing.md,
-    padding: appTheme.card.padding,
-    borderRadius: appTheme.card.radius,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.8)",
-    backgroundColor: "rgba(255,255,255,0.7)",
-    shadowColor: "#1A1820",
-    shadowOpacity: 0.05,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 2,
-    ...Platform.select({
-      android: {
-        backgroundColor: appTheme.colors.surface,
-        borderColor: appTheme.colors.borderSubtle,
-        overflow: "hidden",
-        elevation: 0,
-        shadowOpacity: 0,
-      },
-    }),
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
   },
   adherenceHeroCardStacked: {
     flexDirection: "column",
-  },
-  adherenceCardHighlight: {
-    position: "absolute",
-    top: 1,
-    left: appTheme.card.radius,
-    right: appTheme.card.radius,
-    height: 1,
-    backgroundColor: "rgba(255,255,255,0.86)",
+    alignItems: "stretch",
   },
   adherenceArcColumn: {
-    flex: 1.1,
     alignItems: "center",
     justifyContent: "center",
     gap: spacing.sm,
-    minWidth: 0,
   },
   adherenceArcColumnStacked: {
     alignSelf: "center",
@@ -840,27 +754,36 @@ const styles = StyleSheet.create({
   },
   adherenceArcValue: {
     fontSize: 40,
-    lineHeight: 40,
-    fontFamily: typography.display.fontFamily,
-    fontWeight: typography.display.fontWeight,
-    color: appTheme.colors.textHeading,
-    letterSpacing: -1.2,
+    lineHeight: 44,
+    fontFamily: typography.fontFamily.heading,
+    color: appTheme.colors.textPrimary,
+    letterSpacing: -1.4,
+  },
+  adherenceArcPercent: {
+    fontSize: 20,
+    fontFamily: typography.fontFamily.headingSemiBold,
+    color: appTheme.colors.textSecondary,
+    letterSpacing: 0,
   },
   adherenceArcCaption: {
-    marginTop: 7,
+    marginTop: 2,
     textAlign: "center",
-    fontSize: 9,
-    lineHeight: 12,
-    fontFamily: typography.fontFamily.monoMedium,
-    color: appTheme.colors.textMuted,
-    letterSpacing: 1.26,
+    fontSize: 11,
+    lineHeight: 14,
+    fontFamily: typography.fontFamily.heading,
+    color: appTheme.colors.textSecondary,
+    letterSpacing: 0.6,
     textTransform: "uppercase",
   },
   adherenceMetricStack: {
     flex: 1,
     minWidth: 0,
     justifyContent: "center",
-    gap: spacing.md,
+    gap: spacing.sm,
+  },
+  adherenceMetricDivider: {
+    height: 1,
+    backgroundColor: "rgba(255,255,255,0.75)",
   },
   adherenceMetricRow: {
     flexDirection: "row",
@@ -873,107 +796,96 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   adherenceMetricLabel: {
-    fontSize: 9,
-    lineHeight: 12,
-    fontFamily: typography.fontFamily.monoMedium,
-    color: appTheme.colors.textMuted,
-    letterSpacing: 1.26,
+    fontSize: 11,
+    lineHeight: 14,
+    fontFamily: typography.fontFamily.heading,
+    color: appTheme.colors.accentInk,
+    letterSpacing: 0.6,
     textTransform: "uppercase",
   },
   adherenceMetricValue: {
-    marginTop: 5,
-    fontSize: typography.title.fontSize,
-    lineHeight: 24,
-    fontFamily: typography.title.fontFamily,
-    fontWeight: typography.title.fontWeight,
-    color: appTheme.colors.textHeading,
+    marginTop: 3,
+    fontSize: 20,
+    lineHeight: 25,
+    fontFamily: typography.fontFamily.headingSemiBold,
+    color: appTheme.colors.textPrimary,
     letterSpacing: -0.4,
   },
   adherenceMetricMeta: {
-    marginTop: 3,
-    fontSize: 11,
+    marginTop: 2,
+    fontSize: 11.5,
     lineHeight: 15,
     fontFamily: typography.fontFamily.bodyMedium,
-    color: appTheme.colors.textMuted,
-  },
-  adherenceMetricMetaPositive: {
-    color: appTheme.colors.success,
+    color: appTheme.colors.textSecondary,
   },
   adherenceGlyphChip: {
-    width: 26,
-    height: 26,
-    borderRadius: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: ADHERENCE_CHIP_BG,
+    backgroundColor: appTheme.colors.surface,
+    ...shadows.floating,
   },
-  glassCard: {
-    borderRadius: appTheme.card.radius,
-    borderWidth: 1,
-    borderColor: GLASS_CARD_BORDER,
-    backgroundColor: GLASS_CARD_BG,
-    shadowColor: "#1A1820",
-    shadowOpacity: 0.05,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 2,
+  listCard: {
+    paddingHorizontal: 0,
+    paddingVertical: 0,
     overflow: "hidden",
-    ...Platform.select({
-      android: {
-        backgroundColor: appTheme.colors.surface,
-        borderColor: appTheme.colors.borderSubtle,
-        elevation: 0,
-        shadowOpacity: 0,
-      },
-    }),
-  },
-  insetDividerWrap: {
-    paddingHorizontal: 16,
   },
   insetDivider: {
     height: 1,
-    backgroundColor: INSET_DIVIDER,
+    marginHorizontal: spacing.md,
+    backgroundColor: appTheme.colors.borderSubtle,
   },
   qualitativeRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
-    paddingHorizontal: 16,
-    paddingVertical: 15,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 14,
   },
-  qualitativeBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+  tierBadgeShell: {
+    borderRadius: 20,
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
+  },
+  tierBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
   },
-  qualitativeBadgeValue: {
+  tierBadgeMetal: {
+    borderWidth: 1,
+  },
+  tierBadgeValue: {
     fontSize: 17,
-    lineHeight: 18,
-    fontFamily: typography.display.fontFamily,
-    fontWeight: typography.display.fontWeight,
+    lineHeight: 20,
+    fontFamily: typography.fontFamily.heading,
   },
   qualitativeCopy: {
     flex: 1,
     minWidth: 0,
   },
   qualitativeTitle: {
-    fontSize: 14.5,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 20,
     fontFamily: typography.fontFamily.bodySemiBold,
-    letterSpacing: -0.08,
+    color: appTheme.colors.textStrong,
   },
   qualitativeDetail: {
-    marginTop: 4,
-    fontSize: 12,
+    marginTop: 2,
+    fontSize: 12.5,
     lineHeight: 17,
     fontFamily: typography.fontFamily.body,
-    color: EMPTY_MUTED,
+    color: appTheme.colors.textBody,
   },
   qualitativeDetailEmpty: {
-    color: EMPTY_MUTED,
+    color: appTheme.colors.textMuted,
   },
   densityCapsules: {
     flexDirection: "row",
@@ -987,50 +899,52 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   densityCapsuleInactive: {
-    backgroundColor: "rgba(26,24,32,0.06)",
+    backgroundColor: appTheme.colors.borderAccentSoft,
   },
   metricCountsGrid: {
     flexDirection: "row",
     gap: spacing.sm,
-    padding: 16,
+    padding: spacing.md,
   },
   trendStatCell: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 108,
-    paddingHorizontal: 10,
+    minHeight: 112,
+    paddingHorizontal: 8,
     paddingVertical: 12,
-    borderRadius: 14,
-    backgroundColor: "rgba(255,255,255,0.5)",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.85)",
+    borderRadius: 16,
+  },
+  trendStatIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: appTheme.colors.surface,
+    marginBottom: 8,
   },
   trendStatArrow: {
-    fontSize: 16,
-    lineHeight: 18,
-    opacity: 0.7,
-    marginBottom: 6,
+    fontSize: 14,
+    lineHeight: 16,
+    fontFamily: typography.fontFamily.bodySemiBold,
   },
   trendStatValue: {
     fontSize: 28,
-    lineHeight: 28,
-    fontFamily: typography.display.fontFamily,
-    fontWeight: typography.display.fontWeight,
-    color: appTheme.colors.textHeading,
-    letterSpacing: -0.84,
+    lineHeight: 32,
+    fontFamily: typography.fontFamily.heading,
+    color: appTheme.colors.textPrimary,
+    letterSpacing: -0.8,
   },
   trendStatLabel: {
-    marginTop: 8,
-    fontSize: 9,
-    lineHeight: 12,
-    fontFamily: typography.fontFamily.monoMedium,
-    color: METRIC_LABEL_MUTED,
+    marginTop: 4,
+    fontSize: 11,
+    lineHeight: 14,
+    fontFamily: typography.fontFamily.heading,
     textTransform: "uppercase",
-    letterSpacing: 1.26,
+    letterSpacing: 0.6,
   },
   helperText: {
-    marginTop: spacing.sm,
     fontSize: 13,
     lineHeight: 18,
     fontFamily: typography.fontFamily.body,

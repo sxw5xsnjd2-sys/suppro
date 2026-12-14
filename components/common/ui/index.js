@@ -13,4 +13,5 @@ export * from "./GradientHeader";
 export * from "./PrimaryCard";
 export * from "./SelectableCard";
 export * from "./SectionTitle";
+export * from "./SegmentedControl";
 export * from "./StatusPill";

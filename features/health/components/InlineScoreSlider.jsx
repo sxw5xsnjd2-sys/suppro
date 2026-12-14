@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react";
 import { PanResponder, StyleSheet, Text, View } from "react-native";
 import * as Haptics from "expo-haptics";
 import { LinearGradient } from "expo-linear-gradient";
-import { appTheme, typography } from "@/theme";
+import { appTheme, shadows, typography } from "@/theme";
 
 function hexToRgba(hex, alpha) {
   const r = parseInt(hex.slice(1, 3), 16);
@@ -102,7 +102,7 @@ export function InlineScoreSlider({ metric, value, onChange, color, compact = fa
                   backgroundColor:
                     i <= displayValue - min
                       ? "rgba(255,255,255,0.7)"
-                      : appTheme.colors.borderPill,
+                      : appTheme.colors.borderAccent,
                 },
               ]}
             />
@@ -171,11 +171,8 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     alignItems: "center",
     justifyContent: "center",
-    shadowColor: appTheme.colors.textStrong,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.18,
-    shadowRadius: 6,
-    elevation: 3,
+    ...shadows.floating,
+    shadowOpacity: 0.2,
   },
   thumbText: {
     fontFamily: typography.fontFamily.heading,
@@ -189,6 +186,6 @@ const styles = StyleSheet.create({
   labelText: {
     fontFamily: typography.fontFamily.body,
     fontSize: 11,
-    color: appTheme.colors.textTertiary,
+    color: appTheme.colors.textSecondary,
   },
 });

@@ -2,18 +2,24 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useLocalSearchParams } from "expo-router";
 import Svg, { Path } from "react-native-svg";
-import { AppBackdrop } from "@/components/common/ui";
+import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
+import {
+  AppButton,
+  EmptyStateCard,
+  PrimaryCard,
+  SectionTitle,
+  SegmentedControl,
+} from "@/components/common/ui";
+import { MeSubpageHeader } from "@/features/me/components/MeSubpageHeader";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
-import { resolveBackNavigationAction } from "@/features/subscriptions/accessPolicy";
-import { appTheme, typography } from "@/theme";
+import { appTheme, spacing, typography } from "@/theme";
 import {
   BLOOD_PRESSURE_METRIC_KEY,
   INPUT_ARCHETYPES,
@@ -30,8 +36,16 @@ import { InlineScoreSlider } from "@/features/health/components/InlineScoreSlide
 import { MetricDetailChart } from "@/features/health/components/MetricDetailChart";
 import { HealthEntryModal } from "@/features/health/components/HealthEntryModal";
 
+const HEALTH_HREF = "/me/health";
+const CHART_CARD_PADDING = spacing.md;
+
 const PERIODS = ["D", "W", "M", "6M", "Y"];
 const PERIOD_DAYS = { D: 1, W: 7, M: 30, "6M": 180, Y: 365 };
+const PERIOD_OPTIONS = PERIODS.map((p) => ({
+  key: p,
+  label: p,
+  accessibilityLabel: `Show ${p} period`,
+}));
 
 function todayYYYYMMDD() {
   const d = new Date();
@@ -149,21 +163,7 @@ function formatEntryValue(metric, entry) {
   return formatMetricValue(metric, entry.value);
 }
 
-// ─── Back arrow icon ──────────────────────────────────────────────────────────
-
-function ArrowLeftIcon({ size = 18, color: c = appTheme.colors.textStrong }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-      <Path
-        d="M10 3L5 8l5 5"
-        stroke={c}
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </Svg>
-  );
-}
+// ─── Icons ────────────────────────────────────────────────────────────────────
 
 function PlusIcon({ size = 16, color: c = appTheme.colors.textStrong }) {
   return (
@@ -202,14 +202,11 @@ export default function MetricDetailScreen() {
     requireSubscriptionAccess,
   } = useSubscriptionAccess();
   const { metric: metricKey } = useLocalSearchParams();
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const [period, setPeriod] = useState("W");
   const [addOpen, setAddOpen] = useState(false);
-  const safeBackAction = resolveBackNavigationAction({
-    canGoBack: typeof router.canGoBack === "function" && router.canGoBack(),
-    fallbackHref: "/me/health",
-  });
+  const chartWidth =
+    windowWidth - appTheme.screen.sidePadding * 2 - CHART_CARD_PADDING * 2;
 
   useEffect(() => {
     if (hasActiveAccess || !isResolved) {
@@ -269,96 +266,75 @@ export default function MetricDetailScreen() {
     });
   };
 
+  const metricLabel = metric ? metric.shortLabel || metric.label : "";
+
   if (!metric) {
     return (
-      <View style={[styles.screen, { paddingTop: insets.top + 12 }]}>
-        <Text style={styles.errorText}>Metric not found</Text>
-      </View>
+      <BackdropScreen
+        header={
+          <MeSubpageHeader
+            title="HEALTH"
+            fallbackHref={HEALTH_HREF}
+            backLabel="Go back to Health"
+          />
+        }
+        bottomInsetOffset={40}
+        minBottomPadding={40}
+      >
+        <EmptyStateCard
+          title="Metric not found"
+          description="This metric isn't available. Go back to Health to pick another."
+        />
+      </BackdropScreen>
     );
   }
 
   if (!hasActiveAccess) {
-    return <View style={[styles.screen, { paddingTop: insets.top + 12 }]} />;
+    return <BackdropScreen scrollable={false} />;
   }
 
   const recentEntries = metricEntries.slice(-5).reverse();
 
   return (
-    <View style={styles.screen}>
-      <AppBackdrop />
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={[
-          styles.scroll,
-          { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 40 },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Top bar */}
-        <View style={styles.topBar}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Go back to Health"
-            onPress={() => {
-              if (safeBackAction.type === "back") {
-                router.back();
-                return;
-              }
+    <>
+      <BackdropScreen
+        contentStyle={styles.content}
+        header={
+          <MeSubpageHeader
+            title={metricLabel.toUpperCase()}
+            subtitle={metric.group}
+            fallbackHref={HEALTH_HREF}
+            backLabel="Go back to Health"
+            rightSlot={
+              <AppButton
+                onPress={() => {
+                  if (!requireSubscriptionAccess("health_metrics")) {
+                    return;
+                  }
 
-              router.replace(safeBackAction.href);
-            }}
-            style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]}
-          >
-            <ArrowLeftIcon />
-          </Pressable>
-          <Text style={styles.screenTitle} numberOfLines={1}>
-            {metric.shortLabel || metric.label}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Add ${metric.shortLabel || metric.label} entry`}
-            onPress={() => {
-              if (!requireSubscriptionAccess("health_metrics")) {
-                return;
-              }
-
-              setAddOpen(true);
-            }}
-            style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.7 }]}
-          >
-            <PlusIcon />
-          </Pressable>
-        </View>
-
-        <View style={styles.content}>
-          {/* Period switcher */}
-          <View
-            accessibilityRole="tablist"
-            accessibilityLabel="Chart period"
-            style={styles.periodBar}
-          >
-            {PERIODS.map((p) => (
-              <Pressable
-                key={p}
-                accessibilityRole="tab"
-                accessibilityLabel={`Show ${p} period`}
-                accessibilityState={{ selected: period === p }}
-                onPress={() => setPeriod(p)}
-                style={[styles.periodBtn, period === p && styles.periodBtnActive]}
+                  setAddOpen(true);
+                }}
+                variant="overlay"
+                size="icon"
+                accessibilityLabel={`Add ${metricLabel} entry`}
               >
-                <Text
-                  style={[
-                    styles.periodLabel,
-                    period === p && styles.periodLabelActive,
-                  ]}
-                >
-                  {p}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
+                <PlusIcon />
+              </AppButton>
+            }
+          />
+        }
+        bottomInsetOffset={40}
+        minBottomPadding={40}
+      >
+        <SegmentedControl
+          options={PERIOD_OPTIONS}
+          value={period}
+          onChange={setPeriod}
+          accessibilityLabel="Chart period"
+        />
 
-          {/* Stat header */}
+        {/* Stat + chart */}
+        <PrimaryCard style={styles.chartCard}>
           <View style={styles.statHeader}>
             <View style={styles.statEyebrow}>
               <View style={[styles.statDot, { backgroundColor: accent.tint }]} />
@@ -367,46 +343,49 @@ export default function MetricDetailScreen() {
             <Text style={styles.statValue}>{stat.value}</Text>
             {dateRange ? <Text style={styles.statRange}>{dateRange}</Text> : null}
           </View>
+          <MetricDetailChart
+            metric={metric}
+            entries={sliceEntries}
+            period={period}
+            width={chartWidth}
+          />
+        </PrimaryCard>
 
-          {/* Chart */}
-          <View style={styles.chartWrap}>
-            <MetricDetailChart metric={metric} entries={sliceEntries} period={period} />
-          </View>
+        {/* Inline log card (score metrics only) */}
+        {isScoreMetric(metric) && (
+          <PrimaryCard style={styles.logCard}>
+            <Text style={styles.logTitle}>Log today</Text>
+            <InlineScoreSlider
+              metric={metric}
+              value={scoreValue}
+              onChange={commitScore}
+              color={accent.tint}
+              compact={false}
+            />
+          </PrimaryCard>
+        )}
 
-          {/* Inline log card (score metrics only) */}
-          {isScoreMetric(metric) && (
-            <View style={styles.logCard}>
-              <Text style={styles.logTitle}>Log today</Text>
-              <InlineScoreSlider
-                metric={metric}
-                value={scoreValue}
-                onChange={commitScore}
-                color={accent.tint}
-                compact={false}
-              />
-            </View>
-          )}
-
-          {/* About section */}
-          <Text style={styles.sectionTitle}>About {metric.shortLabel || metric.label}</Text>
-          <View style={styles.aboutCard}>
+        {/* About section */}
+        <View style={styles.section}>
+          <SectionTitle title={`About ${metricLabel}`} />
+          <PrimaryCard style={styles.aboutCard}>
             <Text style={styles.aboutText}>
               {metric.description
                 ? `${metric.description} Your tracked entries appear in the chart above and contribute to the supplement-effect comparisons in your routine.`
                 : "Your tracked entries appear in the chart above and contribute to the supplement-effect comparisons in your routine."}
             </Text>
-          </View>
+          </PrimaryCard>
+        </View>
 
-          {/* Recent entries */}
-          <View style={styles.sectionRow}>
-            <Text style={styles.sectionTitle}>Recent entries</Text>
-          </View>
+        {/* Recent entries */}
+        <View style={styles.section}>
+          <SectionTitle title="Recent entries" />
           {recentEntries.length === 0 ? (
-            <View style={styles.emptyEntries}>
+            <PrimaryCard style={styles.emptyEntries}>
               <Text style={styles.emptyEntriesText}>No entries yet</Text>
-            </View>
+            </PrimaryCard>
           ) : (
-            <View style={styles.entriesCard}>
+            <PrimaryCard style={styles.entriesCard}>
               {recentEntries.map((entry, i) => (
                 <View
                   key={entry.id ?? i}
@@ -439,7 +418,7 @@ export default function MetricDetailScreen() {
                       }
                       style={({ pressed }) => [
                         styles.deleteBtn,
-                        pressed && { opacity: 0.5 },
+                        pressed && styles.deleteBtnPressed,
                       ]}
                       hitSlop={8}
                     >
@@ -448,111 +427,56 @@ export default function MetricDetailScreen() {
                   </View>
                 </View>
               ))}
-            </View>
+            </PrimaryCard>
           )}
         </View>
-      </ScrollView>
+      </BackdropScreen>
 
       <HealthEntryModal
         visible={addOpen}
         metric={typeof metricKey === "string" ? metricKey : null}
         onClose={() => setAddOpen(false)}
       />
-    </View>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: appTheme.screen.background,
-  },
-  scroll: {
-    paddingHorizontal: appTheme.screen.sidePadding,
-  },
-  topBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: 12,
-    marginBottom: 4,
-  },
-  iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: appTheme.colors.surfaceOverlayStrong,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: appTheme.colors.textStrong,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.06,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  screenTitle: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 16,
-    color: appTheme.colors.textPrimary,
-    flex: 1,
-    textAlign: "center",
-    marginHorizontal: 8,
-  },
   content: {
-    gap: 0,
+    gap: spacing.md,
   },
-  periodBar: {
-    flexDirection: "row",
-    backgroundColor: appTheme.colors.surfaceMuted,
-    borderRadius: 12,
-    padding: 3,
-    marginBottom: 18,
+  section: {
+    gap: spacing.sm,
+    marginTop: spacing.xs,
   },
-  periodBtn: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 9,
-    alignItems: "center",
-  },
-  periodBtnActive: {
-    backgroundColor: appTheme.colors.surface,
-    shadowColor: appTheme.colors.textStrong,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  periodLabel: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 13,
-    color: appTheme.colors.textSecondary,
-  },
-  periodLabelActive: {
-    color: appTheme.colors.textPrimary,
+  chartCard: {
+    paddingHorizontal: CHART_CARD_PADDING,
+    paddingTop: CHART_CARD_PADDING,
+    paddingBottom: spacing.sm,
+    gap: spacing.sm,
   },
   statHeader: {
-    marginBottom: 8,
+    gap: 2,
   },
   statEyebrow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    marginBottom: 4,
   },
   statDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
   statEyebrowText: {
-    fontFamily: typography.fontFamily.monoMedium,
+    fontFamily: typography.fontFamily.heading,
     fontSize: 11,
     color: appTheme.colors.textSecondary,
     textTransform: "uppercase",
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
   },
   statValue: {
-    fontFamily: typography.fontFamily.headingBlack,
+    fontFamily: typography.fontFamily.heading,
     fontSize: 30,
     color: appTheme.colors.textPrimary,
     letterSpacing: -0.8,
@@ -561,62 +485,40 @@ const styles = StyleSheet.create({
   statRange: {
     fontFamily: typography.fontFamily.body,
     fontSize: 13,
-    color: appTheme.colors.textTertiary,
-    marginTop: 2,
-  },
-  chartWrap: {
-    marginTop: 4,
-    marginBottom: 18,
+    color: appTheme.colors.textSecondary,
   },
   logCard: {
-    backgroundColor: appTheme.colors.surface,
-    borderRadius: 18,
-    padding: 14,
-    marginBottom: 14,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
   },
   logTitle: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 14,
+    fontFamily: typography.fontFamily.headingSemiBold,
+    fontSize: 16,
     color: appTheme.colors.textPrimary,
-    marginBottom: 10,
-  },
-  sectionTitle: {
-    fontFamily: typography.fontFamily.headingBlack,
-    fontSize: 22,
-    color: appTheme.colors.textPrimary,
-    letterSpacing: -0.4,
-    marginTop: 8,
-    marginBottom: 10,
-    paddingLeft: 4,
-  },
-  sectionRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
+    marginBottom: 12,
   },
   aboutCard: {
-    backgroundColor: appTheme.colors.surface,
-    borderRadius: 18,
-    padding: 14,
-    marginBottom: 14,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
   },
   aboutText: {
     fontFamily: typography.fontFamily.body,
     fontSize: 14,
-    color: appTheme.colors.textPrimary,
+    color: appTheme.colors.textBody,
     lineHeight: 21,
   },
   entriesCard: {
-    backgroundColor: appTheme.colors.surface,
-    borderRadius: 18,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
     overflow: "hidden",
   },
   entryRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    minHeight: 52,
     paddingVertical: 12,
-    paddingHorizontal: 14,
+    paddingHorizontal: spacing.md,
   },
   entryRowBorder: {
     borderBottomWidth: 1,
@@ -624,38 +526,37 @@ const styles = StyleSheet.create({
   },
   entryDate: {
     fontFamily: typography.fontFamily.body,
-    fontSize: 13,
+    fontSize: 14,
     color: appTheme.colors.textSecondary,
   },
   entryRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 12,
   },
   entryValue: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 14,
-    color: appTheme.colors.textPrimary,
+    fontFamily: typography.fontFamily.bodySemiBold,
+    fontSize: 15,
+    color: appTheme.colors.textStrong,
   },
   deleteBtn: {
-    padding: 4,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: appTheme.colors.surfaceMuted,
+  },
+  deleteBtnPressed: {
+    opacity: 0.6,
   },
   emptyEntries: {
-    backgroundColor: appTheme.colors.surface,
-    borderRadius: 18,
-    padding: 24,
+    paddingVertical: spacing.lg,
     alignItems: "center",
   },
   emptyEntriesText: {
     fontFamily: typography.fontFamily.body,
     fontSize: 14,
     color: appTheme.colors.textMuted,
-  },
-  errorText: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 16,
-    color: appTheme.colors.textMuted,
-    textAlign: "center",
-    marginTop: 40,
   },
 });

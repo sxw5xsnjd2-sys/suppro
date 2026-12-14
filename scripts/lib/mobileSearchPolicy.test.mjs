@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -367,8 +368,17 @@ test("canonical Search selections always hand off with the catalogue product ide
     ),
     "utf8",
   );
-  assert.match(searchContent, /item = canonicalizeSearchProductSelection\(item\)/u);
-  assert.match(searchContent, /params: \{ id: item\.id, name: item\.name \}/u);
+  const canonicalizeIndex = searchContent.search(
+    /item = canonicalizeSearchProductSelection\(item\)/u,
+  );
+  const productInfoHandoff =
+    /action: "push",\s*pathname: "\/\(modals\)\/modal\/supplement-info",\s*params: \{\s*id: item\.id,\s*name: item\.name,/u;
+  const productInfoHandoffIndex = searchContent.search(productInfoHandoff);
+  assert.notEqual(canonicalizeIndex, -1);
+  assert.notEqual(productInfoHandoffIndex, -1);
+  // The product page must receive the canonical identity, so the handoff is
+  // built only after the selection has been canonicalised.
+  assert.ok(canonicalizeIndex < productInfoHandoffIndex);
 });
 
 test("Search history evidence dots retain green amber red and grey thresholds", () => {

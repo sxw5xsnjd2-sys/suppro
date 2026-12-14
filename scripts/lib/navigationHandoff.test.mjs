@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -123,7 +124,7 @@ test("visible tabs preserve the centered scanner contract and feature order", as
   assert.match(layout, /name="index"[\s\S]*?title: "Home"/u);
   assert.match(layout, /name="search"[\s\S]*?title: "Search"/u);
   assert.match(layout, /name="rankings"[\s\S]*?title: "Rankings"/u);
-  assert.match(layout, /name="profile"[\s\S]*?title: "Me"/u);
+  assert.match(layout, /name="profile"[\s\S]*?title: "Profile"/u);
   assert.match(layout, /accessibilityLabel="Scan product"/u);
   assert.match(layout, /type: "tabPress"/u);
   assert.match(layout, /type: "tabLongPress"/u);

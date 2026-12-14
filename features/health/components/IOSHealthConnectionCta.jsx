@@ -1,9 +1,9 @@
 import React, { useEffect } from "react";
-import { Alert, Pressable, StyleSheet, Text } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
-import { appTheme, colors, typography } from "@/theme";
+import { appTheme, shadows, typography } from "@/theme";
 import {
   APPLE_HEALTH_PRE_PERMISSION_BODY,
   APPLE_HEALTH_PRE_PERMISSION_TITLE,
@@ -11,28 +11,21 @@ import {
 } from "@/features/health/useAppleHealthConnection";
 
 const AUTO_REFRESH_STALE_MS = 60 * 60 * 1000;
+const APPLE_HEALTH_CONNECTED = "#2FA765";
 
 function AppleHealthPill({ isConnected, isSyncing, onPress }) {
   let label;
-  let backgroundColor;
-  let textColor;
-  let iconColor;
+  let textColor = appTheme.colors.textStrong;
+  let iconColor = appTheme.colors.textStrong;
 
   if (isSyncing) {
-    label = "Syncing Apple Health";
-    backgroundColor = colors.background.shell;
-    textColor = colors.text.muted;
-    iconColor = colors.text.muted;
+    label = "Syncing";
+    textColor = appTheme.colors.textSecondary;
+    iconColor = appTheme.colors.textSecondary;
   } else if (isConnected) {
-    label = "Manage Apple Health";
-    backgroundColor = "#E3F5E9";
-    textColor = "#1A7A38";
-    iconColor = "#34C759";
+    label = "Apple Health";
   } else {
     label = "Connect Apple Health";
-    backgroundColor = colors.background.shell;
-    textColor = appTheme.colors.textStrong;
-    iconColor = appTheme.colors.textStrong;
   }
 
   return (
@@ -40,7 +33,13 @@ function AppleHealthPill({ isConnected, isSyncing, onPress }) {
       onPress={onPress}
       disabled={isSyncing}
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={
+        isSyncing
+          ? "Syncing Apple Health"
+          : isConnected
+            ? "Manage Apple Health"
+            : "Connect Apple Health"
+      }
       accessibilityHint={
         isConnected
           ? "Open Apple Health connection settings."
@@ -48,10 +47,12 @@ function AppleHealthPill({ isConnected, isSyncing, onPress }) {
       }
       style={({ pressed }) => [
         styles.pill,
-        { backgroundColor },
         pressed && !isSyncing && styles.pillPressed,
       ]}
     >
+      {isConnected && !isSyncing ? (
+        <View style={styles.connectedDot} />
+      ) : null}
       <Ionicons name="logo-apple" size={14} color={iconColor} />
       <Text style={[styles.label, { color: textColor }]}>{label}</Text>
       <Ionicons
@@ -121,16 +122,29 @@ export function IOSHealthConnectionCta() {
 }
 
 const styles = StyleSheet.create({
+  // A floating white pill, like the tab bar and header buttons.
   pill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    minHeight: 34,
     borderRadius: 999,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 7,
+    backgroundColor: appTheme.colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccent,
+    ...shadows.floating,
   },
   pillPressed: {
     opacity: 0.82,
+    transform: [{ scale: 0.97 }],
+  },
+  connectedDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: APPLE_HEALTH_CONNECTED,
   },
   label: {
     fontSize: 13,

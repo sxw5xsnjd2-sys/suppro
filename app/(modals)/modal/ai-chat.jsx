@@ -20,6 +20,11 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
+import Reanimated, {
+  FadeIn,
+  FadeOut,
+  LinearTransition,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -77,6 +82,7 @@ function getComposerOutlineLocations(width) {
   return [0, black, corner, 1 - corner, 1 - black, 1];
 }
 
+const EMPTY_STATE_LAYOUT_TRANSITION = LinearTransition.duration(220);
 const MAX_CONTEXT_ENTRIES = 200;
 const MAX_CONVERSATION_MESSAGES = 12;
 const SUGGESTED_PROMPTS = [
@@ -264,6 +270,7 @@ export function AiChatScreen({ presentation = "screen" }) {
   const clearMessages = useChatStore((s) => s.clearMessages);
 
   const [draft, setDraft] = useState("");
+  const [composerFocused, setComposerFocused] = useState(false);
   const [clearConfirmVisible, setClearConfirmVisible] = useState(false);
   const scrollRef = useRef(null);
   const safeBackAction = useMemo(
@@ -487,6 +494,8 @@ export function AiChatScreen({ presentation = "screen" }) {
   const composerBottomOffset = Math.max(keyboardInset, composerBottomSpacing);
   const composerReservedSpace =
     composerHeight + composerBottomOffset + spacing.sm;
+  // Suggested prompts make way once the member starts their own question.
+  const showSuggestedPrompts = !composerFocused && draft.trim().length === 0;
 
   if (!hasActiveAccess) {
     return <BackdropScreen scrollable={false} />;
@@ -615,46 +624,66 @@ export function AiChatScreen({ presentation = "screen" }) {
               accessibilityLabel="Dismiss keyboard"
               style={styles.emptyStatePressable}
             >
-              <View style={styles.emptyState}>
-                <LinearGradient
-                  colors={appTheme.tabBar.fabGradient}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.heroMark}
+              <View
+                style={[
+                  styles.emptyState,
+                  // Centred in the space above the composer (and keyboard).
+                  { paddingBottom: Math.max(spacing.lg, composerReservedSpace) },
+                ]}
+              >
+                <Reanimated.View
+                  layout={EMPTY_STATE_LAYOUT_TRANSITION}
+                  style={styles.emptyStateGroup}
                 >
-                  <Image
-                    source={require("@/assets/icons/Supprologo.png")}
-                    style={styles.heroLogo}
-                    resizeMode="contain"
-                  />
-                </LinearGradient>
-                <Text style={styles.heroTitle}>Ask Suppro AI</Text>
-                <Text style={styles.heroSubtitle}>
-                  Get quick answers using your saved schedule, adherence
-                  history, and tracked health metrics.
-                </Text>
+                  <LinearGradient
+                    colors={appTheme.tabBar.fabGradient}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.heroMark}
+                  >
+                    <Image
+                      source={require("@/assets/icons/Supprologo.png")}
+                      style={styles.heroLogo}
+                      resizeMode="contain"
+                    />
+                  </LinearGradient>
+                  <Text style={styles.heroTitle}>Ask Suppro AI</Text>
+                  <Text style={styles.heroSubtitle}>
+                    Get quick answers using your saved schedule, adherence
+                    history, and tracked health metrics.
+                  </Text>
 
-                <View style={styles.promptStack}>
-                  {SUGGESTED_PROMPTS.map((prompt) => (
-                    <Pressable
-                      key={prompt}
-                      onPress={() => sendSuggestedPrompt(prompt)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Ask: ${prompt}`}
-                      style={({ pressed }) => [
-                        styles.promptChip,
-                        pressed && styles.promptChipPressed,
-                      ]}
+                  {showSuggestedPrompts ? (
+                    <Reanimated.View
+                      entering={FadeIn.duration(200)}
+                      exiting={FadeOut.duration(140)}
+                      style={styles.promptStack}
                     >
-                      <Text style={styles.promptText}>{prompt}</Text>
-                    </Pressable>
-                  ))}
-                </View>
+                      {SUGGESTED_PROMPTS.map((prompt) => (
+                        <Pressable
+                          key={prompt}
+                          onPress={() => sendSuggestedPrompt(prompt)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Ask: ${prompt}`}
+                          style={({ pressed }) => [
+                            styles.promptChip,
+                            pressed && styles.promptChipPressed,
+                          ]}
+                        >
+                          <Text style={styles.promptText}>{prompt}</Text>
+                        </Pressable>
+                      ))}
+                    </Reanimated.View>
+                  ) : null}
 
-                <Text style={styles.heroDisclaimer}>
-                  Educational only, not medical advice. Talk to a clinician
-                  before starting or changing supplements. AI can make mistakes.
-                </Text>
+                  <Reanimated.View layout={EMPTY_STATE_LAYOUT_TRANSITION}>
+                    <Text style={styles.heroDisclaimer}>
+                      Educational only, not medical advice. Talk to a clinician
+                      before starting or changing supplements. AI can make
+                      mistakes.
+                    </Text>
+                  </Reanimated.View>
+                </Reanimated.View>
               </View>
             </Pressable>
           )}
@@ -703,7 +732,9 @@ export function AiChatScreen({ presentation = "screen" }) {
                     maxLength={700}
                     style={styles.input}
                     textAlignVertical="center"
+                    onBlur={() => setComposerFocused(false)}
                     onFocus={() => {
+                      setComposerFocused(true);
                       requestAnimationFrame(() => {
                         scrollRef.current?.scrollToEnd({ animated: true });
                       });
@@ -919,6 +950,10 @@ const styles = StyleSheet.create({
   },
   emptyStatePressable: {
     flex: 1,
+  },
+  emptyStateGroup: {
+    width: "100%",
+    alignItems: "center",
   },
   heroMark: {
     width: 52,

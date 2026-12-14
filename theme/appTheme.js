@@ -191,6 +191,17 @@ export const appTheme = {
     },
     locations: [0, 0.38, 0.72, 1],
   },
+  // Soft trend tones for stats: an ink for text and marks, a wash behind it.
+  tones: {
+    positive: { ink: "#2F8159", soft: "#E4F2EA" },
+    caution: { ink: "#B0546F", soft: "#FAE6EC" },
+    neutral: { ink: "#7E788A", soft: "#F3F0F6" },
+  },
+  // Progress rings and other highlight strokes: violet ink into rose.
+  ring: {
+    colors: ["#4B3FA8", "#9A5CC4", "#D77A9A"],
+    track: "rgba(75,63,168,0.1)",
+  },
   gradients: {
     accent: primaryAccentGradient,
     evidenceBadge: ["#E4C77F", "#F1DFAE", "#FAF0D4", "#EBD292", "#D9B86A"],

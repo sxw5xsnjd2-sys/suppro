@@ -48,9 +48,10 @@ function getYRange(metric, values) {
   return { yMin: 0, yMax: Math.max(...values, 1) * 1.1 };
 }
 
-export function MetricDetailChart({ metric, entries = [], period = "W" }) {
+export function MetricDetailChart({ metric, entries = [], period = "W", width }) {
   const { width: screenWidth } = useWindowDimensions();
-  const svgWidth = screenWidth - SCREEN_H_PAD * 2;
+  // Fills the screen width unless the caller gives a width (inside a card).
+  const svgWidth = width ?? screenWidth - SCREEN_H_PAD * 2;
 
   const accent = accentForMetric(metric);
   const isBP = metric.key === BLOOD_PRESSURE_METRIC_KEY;

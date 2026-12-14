@@ -1,7 +1,15 @@
 import React, { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import Svg, { Circle, Path, Rect } from "react-native-svg";
-import { appTheme, typography } from "@/theme";
+import Svg, {
+  Circle,
+  Defs,
+  LinearGradient as SvgLinearGradient,
+  Path,
+  Rect,
+  Stop,
+} from "react-native-svg";
+import { PrimaryCard } from "@/components/common/ui";
+import { appTheme, spacing, typography } from "@/theme";
 import {
   BLOOD_PRESSURE_METRIC_KEY,
   INPUT_ARCHETYPES,
@@ -13,7 +21,7 @@ import { InlineScoreSlider } from "./InlineScoreSlider";
 
 // ─── Sparkline SVG ────────────────────────────────────────────────────────────
 
-function CardSparkline({ values, color, kind = "bars", width = 76, height = 38 }) {
+function CardSparkline({ id, values, color, kind = "bars", width = 76, height = 38 }) {
   if (!values || !values.length) return null;
   const max = Math.max(...values, 1);
   const min = Math.min(...values, 0);
@@ -21,12 +29,12 @@ function CardSparkline({ values, color, kind = "bars", width = 76, height = 38 }
 
   if (kind === "bars") {
     const n = values.length;
-    const gap = 2;
+    const gap = 3;
     const bw = (width - gap * (n - 1)) / n;
     return (
       <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
         {values.map((v, i) => {
-          const h = Math.max(2, ((v - min) / range) * (height - 4));
+          const h = Math.max(3, ((v - min) / range) * (height - 4));
           const x = i * (bw + gap);
           const y = height - h;
           const isLast = i === n - 1;
@@ -37,9 +45,9 @@ function CardSparkline({ values, color, kind = "bars", width = 76, height = 38 }
               y={y}
               width={bw}
               height={h}
-              rx={Math.min(bw / 2, 2)}
-              fill={isLast ? color : appTheme.colors.borderInactive}
-              opacity={isLast ? 1 : 0.55}
+              rx={Math.min(bw / 2, 3)}
+              fill={color}
+              opacity={isLast ? 1 : 0.22}
             />
           );
         })}
@@ -49,16 +57,25 @@ function CardSparkline({ values, color, kind = "bars", width = 76, height = 38 }
 
   if (kind === "line") {
     const pts = values.map((v, i) => {
-      const x = (i / (values.length - 1 || 1)) * width;
-      const y = height - ((v - min) / range) * (height - 6) - 3;
+      const x = (i / (values.length - 1 || 1)) * (width - 4) + 2;
+      const y = height - ((v - min) / range) * (height - 8) - 4;
       return [x, y];
     });
     const d = pts
       .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
       .join(" ");
+    const area = `${d} L${pts[pts.length - 1][0].toFixed(1)},${height} L${pts[0][0].toFixed(1)},${height} Z`;
     const lastPt = pts[pts.length - 1];
+    const gradientId = `spark-${id}`;
     return (
       <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+        <Defs>
+          <SvgLinearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor={color} stopOpacity="0.22" />
+            <Stop offset="1" stopColor={color} stopOpacity="0" />
+          </SvgLinearGradient>
+        </Defs>
+        {pts.length > 1 ? <Path d={area} fill={`url(#${gradientId})`} /> : null}
         <Path
           d={d}
           fill="none"
@@ -67,7 +84,14 @@ function CardSparkline({ values, color, kind = "bars", width = 76, height = 38 }
           strokeLinejoin="round"
           strokeLinecap="round"
         />
-        <Circle cx={lastPt[0]} cy={lastPt[1]} r="3" fill={color} />
+        <Circle
+          cx={lastPt[0]}
+          cy={lastPt[1]}
+          r="3.5"
+          fill={appTheme.colors.surface}
+          stroke={color}
+          strokeWidth="2"
+        />
       </Svg>
     );
   }
@@ -77,7 +101,7 @@ function CardSparkline({ values, color, kind = "bars", width = 76, height = 38 }
 
 // ─── Chevron ──────────────────────────────────────────────────────────────────
 
-function ChevronRight({ size = 12, color: c = appTheme.colors.textTertiary }) {
+function ChevronRight({ size = 12, color: c = appTheme.colors.textSecondary }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
       <Path
@@ -88,6 +112,24 @@ function ChevronRight({ size = 12, color: c = appTheme.colors.textTertiary }) {
         strokeLinejoin="round"
       />
     </Svg>
+  );
+}
+
+function MetricIconCircle({ metric, accent, size = 32, glyphSize = 16 }) {
+  return (
+    <View
+      style={[
+        styles.iconCircle,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: accent.soft,
+        },
+      ]}
+    >
+      <MetricGlyph metricKey={metric.key} size={glyphSize} color={accent.tint} />
+    </View>
   );
 }
 
@@ -168,19 +210,18 @@ export function FullMetricCard({ metric, todayEntry, entries = [], onPress }) {
   }
 
   return (
-    <Pressable
-      accessibilityRole="button"
+    <PrimaryCard
       accessibilityLabel={`${metric.shortLabel || metric.label}, ${primaryValue}${
         primaryUnit ? ` ${primaryUnit}` : ""
       }. Open details`}
       onPress={onPress}
-      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
+      style={styles.card}
     >
       {/* Header row */}
       <View style={styles.cardHeader}>
         <View style={styles.cardHeaderLeft}>
-          <MetricGlyph metricKey={metric.key} size={15} color={accent.tint} />
-          <Text style={[styles.cardLabel, { color: accent.tint }]} numberOfLines={1}>
+          <MetricIconCircle metric={metric} accent={accent} />
+          <Text style={styles.cardLabel} numberOfLines={1}>
             {metric.shortLabel || metric.label}
           </Text>
         </View>
@@ -202,14 +243,15 @@ export function FullMetricCard({ metric, todayEntry, entries = [], onPress }) {
           </View>
         </View>
         <CardSparkline
+          id={metric.key}
           values={series}
           color={accent.tint}
           kind={sparkKind}
-          width={76}
-          height={38}
+          width={88}
+          height={42}
         />
       </View>
-    </Pressable>
+    </PrimaryCard>
   );
 }
 
@@ -221,7 +263,7 @@ export function HalfMetricCard({ metric, entries = [], value, onValueChange, onP
   const series = useMemo(() => getSeriesValues(entries, metric), [entries, metric]);
 
   return (
-    <View style={styles.halfCard}>
+    <PrimaryCard style={styles.halfCard}>
       {/* Tappable header area */}
       <Pressable
         accessibilityRole="button"
@@ -229,12 +271,12 @@ export function HalfMetricCard({ metric, entries = [], value, onValueChange, onP
           metric.max ?? 10
         }. Open details`}
         onPress={onPress}
-        style={({ pressed }) => [pressed && { opacity: 0.85 }]}
+        style={({ pressed }) => [pressed && styles.halfHeaderPressed]}
       >
         <View style={styles.halfHeader}>
           <View style={styles.cardHeaderLeft}>
-            <MetricGlyph metricKey={metric.key} size={13} color={accent.tint} />
-            <Text style={[styles.halfLabel, { color: accent.tint }]} numberOfLines={1}>
+            <MetricIconCircle metric={metric} accent={accent} size={26} glyphSize={13} />
+            <Text style={styles.halfLabel} numberOfLines={1}>
               {metric.shortLabel || metric.label}
             </Text>
           </View>
@@ -247,11 +289,12 @@ export function HalfMetricCard({ metric, entries = [], value, onValueChange, onP
             <Text style={styles.halfUnit}>/{metric.max ?? 10}</Text>
           </View>
           <CardSparkline
+            id={metric.key}
             values={series}
             color={accent.tint}
             kind="bars"
             width={56}
-            height={24}
+            height={26}
           />
         </View>
       </Pressable>
@@ -264,7 +307,7 @@ export function HalfMetricCard({ metric, entries = [], value, onValueChange, onP
         color={accent.tint}
         compact
       />
-    </View>
+    </PrimaryCard>
   );
 }
 
@@ -276,10 +319,12 @@ export function AddMetricPlaceholder({ onPress }) {
       accessibilityRole="button"
       accessibilityLabel="Add health metric"
       onPress={onPress}
-      style={({ pressed }) => [styles.addPlaceholder, pressed && { opacity: 0.75 }]}
+      style={({ pressed }) => [styles.addPlaceholder, pressed && styles.addPlaceholderPressed]}
     >
-      <Text style={styles.addPlus}>+</Text>
-      <Text style={styles.addLabel}>Add Metric</Text>
+      <View style={styles.addIconCircle}>
+        <Text style={styles.addPlus}>+</Text>
+      </View>
+      <Text style={styles.addLabel}>Add metric</Text>
     </Pressable>
   );
 }
@@ -290,48 +335,42 @@ export { isScaleArchetype };
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: appTheme.colors.surface,
-    borderRadius: 18,
-    padding: 14,
-    paddingHorizontal: 16,
-    shadowColor: appTheme.colors.textStrong,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
-    gap: 8,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 14,
+    gap: 12,
   },
-  cardPressed: {
-    opacity: 0.92,
+  iconCircle: {
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   cardHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 2,
   },
   cardHeaderLeft: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 8,
     flex: 1,
     minWidth: 0,
   },
   cardHeaderRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 6,
   },
   cardLabel: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 14,
-    letterSpacing: -0.1,
+    fontFamily: typography.fontFamily.bodySemiBold,
+    fontSize: 15,
+    color: appTheme.colors.textStrong,
     flexShrink: 1,
   },
   cardTime: {
     fontFamily: typography.fontFamily.body,
     fontSize: 12,
-    color: appTheme.colors.textTertiary,
+    color: appTheme.colors.textSecondary,
   },
   cardBody: {
     flexDirection: "row",
@@ -344,54 +383,53 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   sublabel: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 13,
+    fontFamily: typography.fontFamily.heading,
+    fontSize: 11,
     color: appTheme.colors.textSecondary,
+    textTransform: "uppercase",
+    letterSpacing: 0.6,
     marginBottom: 2,
   },
   valueRow: {
     flexDirection: "row",
     alignItems: "baseline",
-    gap: 4,
+    gap: 5,
   },
   bigNumber: {
-    fontFamily: typography.fontFamily.headingBlack,
-    fontSize: 32,
+    fontFamily: typography.fontFamily.heading,
+    fontSize: 34,
     color: appTheme.colors.textPrimary,
     letterSpacing: -1,
-    lineHeight: 36,
+    lineHeight: 40,
   },
   unitText: {
-    fontFamily: typography.fontFamily.body,
+    fontFamily: typography.fontFamily.bodyMedium,
     fontSize: 14,
-    color: appTheme.colors.textTertiary,
+    color: appTheme.colors.textSecondary,
   },
 
   // Half card
   halfCard: {
     flex: 1,
-    backgroundColor: appTheme.colors.surface,
-    borderRadius: 18,
-    padding: 12,
-    paddingBottom: 10,
-    shadowColor: appTheme.colors.textStrong,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
-    gap: 8,
-    minHeight: 116,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 12,
+    gap: 10,
+    minHeight: 128,
+  },
+  halfHeaderPressed: {
+    opacity: 0.8,
   },
   halfHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 4,
+    marginBottom: 6,
   },
   halfLabel: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 12.5,
-    letterSpacing: -0.1,
+    fontFamily: typography.fontFamily.bodySemiBold,
+    fontSize: 13,
+    color: appTheme.colors.textStrong,
     flexShrink: 1,
   },
   halfBody: {
@@ -406,40 +444,53 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   halfBigNumber: {
-    fontFamily: typography.fontFamily.headingBlack,
-    fontSize: 26,
+    fontFamily: typography.fontFamily.heading,
+    fontSize: 28,
     color: appTheme.colors.textPrimary,
-    lineHeight: 30,
+    lineHeight: 32,
     letterSpacing: -0.8,
   },
   halfUnit: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 11,
-    color: appTheme.colors.textTertiary,
+    fontFamily: typography.fontFamily.bodyMedium,
+    fontSize: 12,
+    color: appTheme.colors.textSecondary,
   },
 
-  // Add placeholder
+  // Add placeholder: a frosted tile beside the white cards.
   addPlaceholder: {
     flex: 1,
-    minHeight: 116,
-    borderRadius: 18,
-    backgroundColor: appTheme.metrics.duration.muted,
-    borderWidth: 1.5,
-    borderColor: "rgba(92,63,168,0.24)",
-    borderStyle: "dashed",
+    minHeight: 128,
+    borderRadius: appTheme.card.radius,
+    backgroundColor: appTheme.colors.surfaceOverlay,
+    borderWidth: 1,
+    borderColor: appTheme.colors.borderAccent,
     alignItems: "center",
     justifyContent: "center",
-    gap: 4,
+    gap: 8,
+  },
+  addPlaceholderPressed: {
+    opacity: 0.85,
+    transform: [{ scale: 0.985 }],
+  },
+  addIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: appTheme.colors.accentSoft,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccent,
   },
   addPlus: {
-    fontFamily: typography.fontFamily.headingBlack,
+    fontFamily: typography.fontFamily.headingSemiBold,
     fontSize: 20,
-    color: appTheme.metrics.duration.accent,
+    color: appTheme.colors.accentInk,
     lineHeight: 24,
   },
   addLabel: {
-    fontFamily: typography.fontFamily.heading,
+    fontFamily: typography.fontFamily.headingSemiBold,
     fontSize: 13,
-    color: appTheme.metrics.duration.accent,
+    color: appTheme.colors.accentInk,
   },
 });

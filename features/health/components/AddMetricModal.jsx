@@ -10,7 +10,12 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path, Circle } from "react-native-svg";
-import { appTheme, typography } from "@/theme";
+import {
+  AppBackdrop,
+  AppButton,
+  PrimaryCard,
+} from "@/components/common/ui";
+import { appTheme, shadows, spacing, typography } from "@/theme";
 import { useHealthStore } from "@/features/health/store";
 import {
   INPUT_ARCHETYPES,
@@ -70,9 +75,13 @@ function GroupHeader({ name, on, total }) {
     <View style={styles.groupHeader}>
       <View style={styles.groupHeaderLeft}>
         <View style={[styles.groupDot, { backgroundColor: accent.tint }]} />
-        <Text style={styles.groupName}>{name.toUpperCase()}</Text>
+        <Text style={styles.groupName}>{name}</Text>
       </View>
-      <Text style={styles.groupCount}>{on}/{total}</Text>
+      <View style={[styles.groupCountPill, on > 0 && styles.groupCountPillActive]}>
+        <Text style={[styles.groupCount, on > 0 && styles.groupCountActive]}>
+          {on}/{total}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -80,7 +89,7 @@ function GroupHeader({ name, on, total }) {
 function MetricPill({ enabled }) {
   return (
     <View style={[styles.pill, enabled ? styles.pillEnabled : styles.pillDisabled]}>
-      {enabled && (
+      {enabled ? (
         <Svg width={11} height={11} viewBox="0 0 16 16" fill="none">
           <Path
             d="M3 8.5l3 3 7-7"
@@ -90,40 +99,35 @@ function MetricPill({ enabled }) {
             strokeLinejoin="round"
           />
         </Svg>
-      )}
+      ) : null}
       <Text style={[styles.pillText, enabled ? styles.pillTextEnabled : styles.pillTextDisabled]}>
-        {enabled ? "On" : "Add"}
+        {enabled ? "Added" : "Add"}
       </Text>
     </View>
   );
 }
 
-function MetricRow({ metric, enabled, onToggle }) {
+function MetricRow({ metric, enabled, onToggle, showBorder }) {
   const accent = GROUP_ACCENTS[metric.group] ?? GROUP_ACCENTS.Measurements;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={enabled ? { selected: true } : {}}
+      accessibilityLabel={`${metric.label}. ${metric.description ?? ""}`}
+      accessibilityHint={
+        enabled ? "Removes this metric from Health" : "Adds this metric to Health"
+      }
+      accessibilityState={{ selected: enabled }}
       onPress={onToggle}
       style={({ pressed }) => [
         styles.metricRow,
-        enabled
-          ? [styles.metricRowEnabled, { borderColor: appTheme.colors.borderPill }]
-          : styles.metricRowDisabled,
+        showBorder && styles.metricRowBorder,
         pressed && styles.metricRowPressed,
       ]}
     >
-      {/* Icon chip */}
-      <View
-        style={[
-          styles.iconChip,
-          { backgroundColor: enabled ? appTheme.colors.iconSurface : accent.soft },
-        ]}
-      >
+      <View style={[styles.iconCircle, { backgroundColor: accent.soft }]}>
         <MetricGlyph metricKey={metric.key} size={18} color={accent.tint} />
       </View>
 
-      {/* Copy */}
       <View style={styles.metricCopy}>
         <View style={styles.labelRow}>
           <Text style={styles.metricLabel}>{metric.label}</Text>
@@ -134,18 +138,12 @@ function MetricRow({ metric, enabled, onToggle }) {
         <Text numberOfLines={2} style={styles.metricDescription}>
           {metric.description}
         </Text>
-        <View style={styles.archetypeRow}>
-          <View style={[styles.archetypeDot, { backgroundColor: accent.tint }]} />
-          <Text style={[styles.archetypeLabel, { color: accent.tint }]}>
-            {archetypeLabel(metric.inputArchetype).toUpperCase()}
-          </Text>
-        </View>
+        <Text style={[styles.archetypeLabel, { color: accent.tint }]}>
+          {archetypeLabel(metric.inputArchetype)}
+        </Text>
       </View>
 
-      {/* Toggle pill — separate tap target */}
-      <Pressable onPress={onToggle} hitSlop={8} style={styles.pillWrapper}>
-        <MetricPill enabled={enabled} />
-      </Pressable>
+      <MetricPill enabled={enabled} />
     </Pressable>
   );
 }
@@ -212,96 +210,104 @@ export function AddMetricModal({ visible, onClose }) {
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={[styles.container, { paddingTop: insets.top + 12 }]}>
-        {/* Header */}
-        <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            <Text style={styles.title}>Pick metrics</Text>
-            <Text style={styles.subtitle}>Choose daily inputs to log on the Health tab.</Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close metric picker"
-            onPress={onClose}
-            style={styles.closeButton}
-            hitSlop={8}
-          >
-            <Svg width={14} height={14} viewBox="0 0 16 16" fill="none">
-              <Path d="M4 4l8 8M12 4l-8 8" stroke={appTheme.colors.textPrimary} strokeWidth={2} strokeLinecap="round" />
-            </Svg>
-          </Pressable>
-        </View>
-
-        {/* Summary chip */}
-        <View style={styles.summaryChip}>
-          <Text style={styles.summaryCount}>{enabledCount}</Text>
-          <View style={styles.summaryCopy}>
-            <Text style={styles.summaryTitle}>
-              {enabledCount === 1 ? "metric on Health tab" : "metrics on Health tab"}
-            </Text>
-            <Text style={styles.summaryBody}>
-              Tap any row to add or remove. Reorder later from the Health tab.
-            </Text>
-          </View>
-        </View>
-
-        {/* Search */}
-        <View style={styles.searchField}>
-          <SearchIcon />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search metrics"
-            placeholderTextColor={appTheme.input.placeholder}
-            style={styles.searchInput}
-          />
-          {query.length > 0 && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Clear metric search"
-              onPress={() => setQuery("")}
-              style={styles.searchClear}
-              hitSlop={8}
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.container}>
+        <AppBackdrop />
+        <View style={[styles.inner, { paddingTop: insets.top + appTheme.header.topInsetOffset }]}>
+          {/* Header */}
+          <View style={styles.headerTopRow}>
+            <AppButton
+              onPress={onClose}
+              variant="overlay"
+              size="icon"
+              accessibilityLabel="Close metric picker"
             >
-              <Text style={styles.searchClearText}>×</Text>
-            </Pressable>
-          )}
-        </View>
+              <Svg width={14} height={14} viewBox="0 0 16 16" fill="none">
+                <Path d="M4 4l8 8M12 4l-8 8" stroke={appTheme.colors.textStrong} strokeWidth={2} strokeLinecap="round" />
+              </Svg>
+            </AppButton>
+          </View>
+          <Text style={styles.title}>PICK METRICS</Text>
+          <Text style={styles.subtitle}>Choose the daily inputs you log on Health.</Text>
 
-        {/* Grouped list */}
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.scrollContent}
-        >
-          {grouped.map(([groupName, items]) => {
-            const stats = groupStats.get(groupName) ?? { on: 0, total: 0 };
-            return (
-              <View key={groupName} style={styles.group}>
-                <GroupHeader name={groupName} on={stats.on} total={stats.total} />
-                <View style={styles.metricList}>
-                  {items.map((m) => (
-                    <MetricRow
-                      key={m.key}
-                      metric={m}
-                      enabled={existingByKey.get(m.key)?.enabled === true}
-                      onToggle={() => toggleMetric(m)}
-                    />
-                  ))}
-                </View>
-              </View>
-            );
-          })}
-
-          {grouped.length === 0 && (
-            <View style={styles.emptyState}>
-              <Text style={styles.emptyTitle}>No metrics found</Text>
-              <Text style={styles.emptyBody}>Try a symptom, score, or measurement.</Text>
+          {/* Summary */}
+          <PrimaryCard variant="accent" style={styles.summaryCard}>
+            <View style={styles.summaryCountCircle}>
+              <Text style={styles.summaryCount}>{enabledCount}</Text>
             </View>
-          )}
-        </ScrollView>
+            <View style={styles.summaryCopy}>
+              <Text style={styles.summaryTitle}>
+                {enabledCount === 1 ? "Metric on Health" : "Metrics on Health"}
+              </Text>
+              <Text style={styles.summaryBody}>
+                Tap any metric to add or remove it.
+              </Text>
+            </View>
+          </PrimaryCard>
 
+          {/* Search */}
+          <View style={styles.searchField}>
+            <SearchIcon />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Search metrics"
+              placeholderTextColor={appTheme.input.placeholder}
+              accessibilityLabel="Search metrics"
+              style={styles.searchInput}
+            />
+            {query.length > 0 && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear metric search"
+                onPress={() => setQuery("")}
+                style={styles.searchClear}
+                hitSlop={12}
+              >
+                <Text style={styles.searchClearText}>×</Text>
+              </Pressable>
+            )}
+          </View>
+
+          {/* Grouped list */}
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            style={styles.scroll}
+            contentContainerStyle={[
+              styles.scrollContent,
+              { paddingBottom: insets.bottom + spacing.xl },
+            ]}
+          >
+            {grouped.map(([groupName, items]) => {
+              const stats = groupStats.get(groupName) ?? { on: 0, total: 0 };
+              return (
+                <View key={groupName} style={styles.group}>
+                  <GroupHeader name={groupName} on={stats.on} total={stats.total} />
+                  <PrimaryCard style={styles.groupCard}>
+                    {items.map((m, index) => (
+                      <MetricRow
+                        key={m.key}
+                        metric={m}
+                        enabled={existingByKey.get(m.key)?.enabled === true}
+                        onToggle={() => toggleMetric(m)}
+                        showBorder={index < items.length - 1}
+                      />
+                    ))}
+                  </PrimaryCard>
+                </View>
+              );
+            })}
+
+            {grouped.length === 0 && (
+              <PrimaryCard style={styles.emptyState}>
+                <Text style={styles.emptyTitle}>No metrics found</Text>
+                <Text style={styles.emptyBody}>Try a symptom, score, or measurement.</Text>
+              </PrimaryCard>
+            )}
+          </ScrollView>
+        </View>
       </View>
     </Modal>
   );
@@ -311,62 +317,52 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: appTheme.screen.background,
-    paddingHorizontal: 16,
-    paddingBottom: 0,
   },
-  // Header
-  header: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    marginBottom: 10,
-  },
-  headerLeft: {
+  inner: {
     flex: 1,
-    marginRight: 12,
+    paddingHorizontal: appTheme.screen.sidePadding,
+  },
+  // Header: the same layout as the Me sub-pages.
+  headerTopRow: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    marginBottom: 10,
   },
   title: {
     fontFamily: typography.fontFamily.heading,
     fontSize: 24,
     color: appTheme.colors.textPrimary,
     letterSpacing: -0.7,
-    lineHeight: 28,
   },
   subtitle: {
     fontFamily: typography.fontFamily.body,
-    fontSize: 13,
+    fontSize: 14,
     color: appTheme.colors.textBody,
-    lineHeight: 18,
-    marginTop: 4,
+    marginTop: 6,
+    marginBottom: spacing.md,
   },
-  closeButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: appTheme.colors.surfaceOverlay,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  // Summary chip
-  summaryChip: {
+  // Summary
+  summaryCard: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    padding: 12,
-    borderRadius: 18,
+    paddingVertical: 12,
+    marginBottom: 12,
+  },
+  summaryCountCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
     backgroundColor: appTheme.colors.surface,
-    borderWidth: 1,
-    borderColor: appTheme.colors.borderSubtle,
-    marginBottom: 16,
+    ...shadows.floating,
   },
   summaryCount: {
-    fontFamily: typography.fontFamily.headingSemiBold,
-    fontSize: 24,
-    color: appTheme.colors.textStrong,
+    fontFamily: typography.fontFamily.heading,
+    fontSize: 20,
+    color: appTheme.colors.accentInk,
     letterSpacing: -0.4,
-    lineHeight: 28,
-    minWidth: 32,
-    textAlign: "center",
   },
   summaryCopy: {
     flex: 1,
@@ -374,67 +370,72 @@ const styles = StyleSheet.create({
   },
   summaryTitle: {
     fontFamily: typography.fontFamily.headingSemiBold,
-    fontSize: 13,
-    color: appTheme.colors.textStrong,
-    letterSpacing: -0.1,
+    fontSize: 15,
+    color: appTheme.colors.textPrimary,
   },
   summaryBody: {
     fontFamily: typography.fontFamily.body,
-    fontSize: 11.5,
+    fontSize: 13,
     color: appTheme.colors.textBody,
-    lineHeight: 16,
+    lineHeight: 18,
     marginTop: 1,
   },
-  // Search
+  // Search: the floating white pill from the Search tab.
   searchField: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 16,
-    backgroundColor: appTheme.input.background,
-    borderWidth: 1,
-    borderColor: appTheme.colors.borderSubtle,
-    marginBottom: 14,
+    gap: spacing.sm,
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    borderRadius: 999,
+    backgroundColor: appTheme.colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccent,
+    ...shadows.floating,
+    marginBottom: 4,
   },
   searchInput: {
     flex: 1,
     fontFamily: typography.fontFamily.body,
     fontSize: 15,
-    color: appTheme.input.text,
-    padding: 0,
+    lineHeight: 20,
+    color: appTheme.colors.textPrimary,
+    paddingVertical: 0,
   },
   searchClear: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     backgroundColor: appTheme.colors.iconSurfaceMuted,
     alignItems: "center",
     justifyContent: "center",
   },
   searchClearText: {
     color: appTheme.colors.textStrong,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: "700",
-    lineHeight: 14,
+    lineHeight: 15,
     marginTop: -1,
   },
   // Scroll content
+  scroll: {
+    flex: 1,
+    marginHorizontal: -appTheme.screen.sidePadding,
+  },
   scrollContent: {
-    paddingBottom: 32,
+    paddingHorizontal: appTheme.screen.sidePadding,
+    paddingTop: spacing.md,
   },
   // Group
   group: {
-    marginBottom: 22,
+    marginBottom: spacing.lg,
   },
   groupHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 4,
-    marginBottom: 8,
-    marginTop: 4,
+    marginBottom: 10,
   },
   groupHeaderLeft: {
     flexDirection: "row",
@@ -442,51 +443,62 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   groupDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
   groupName: {
     fontFamily: typography.fontFamily.heading,
     fontSize: 13,
     color: appTheme.colors.textPrimary,
-    letterSpacing: 0.2,
+    textTransform: "uppercase",
+    letterSpacing: 0.6,
+  },
+  groupCountPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: appTheme.colors.surfaceOverlay,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccentSoft,
+  },
+  groupCountPillActive: {
+    backgroundColor: appTheme.colors.accentSoft,
+    borderColor: appTheme.colors.borderAccent,
   },
   groupCount: {
     fontFamily: typography.fontFamily.monoMedium,
     fontSize: 11,
-    color: appTheme.colors.textMuted,
+    color: appTheme.colors.textSecondary,
     letterSpacing: 0.4,
   },
-  metricList: {
-    gap: 8,
+  groupCountActive: {
+    color: appTheme.colors.accentInk,
+  },
+  groupCard: {
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    overflow: "hidden",
   },
   // Metric row
   metricRow: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 16,
-    borderWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 14,
   },
-  metricRowDisabled: {
-    backgroundColor: appTheme.colors.surface,
-    borderColor: appTheme.colors.borderSubtle,
-  },
-  metricRowEnabled: {
-    borderWidth: 1,
-    backgroundColor: appTheme.colors.surfaceAccent,
-    borderColor: appTheme.colors.borderPill,
+  metricRowBorder: {
+    borderBottomWidth: 1,
+    borderBottomColor: appTheme.colors.borderSubtle,
   },
   metricRowPressed: {
-    opacity: 0.8,
+    backgroundColor: appTheme.colors.surfaceMuted,
   },
-  iconChip: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+  iconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
@@ -503,65 +515,53 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   metricLabel: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 14.5,
-    color: appTheme.colors.textPrimary,
-    letterSpacing: -0.1,
-    lineHeight: 18,
+    fontFamily: typography.fontFamily.bodySemiBold,
+    fontSize: 15,
+    color: appTheme.colors.textStrong,
+    lineHeight: 20,
   },
   metricDescription: {
     fontFamily: typography.fontFamily.body,
-    fontSize: 12,
-    color: appTheme.colors.textBody,
+    fontSize: 12.5,
+    color: appTheme.colors.textSecondary,
     lineHeight: 17,
   },
-  archetypeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    marginTop: 5,
-  },
-  archetypeDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-  },
   archetypeLabel: {
-    fontFamily: typography.fontFamily.monoMedium,
-    fontSize: 9.5,
-    fontWeight: "600",
-    letterSpacing: 0.6,
-  },
-  pillWrapper: {
-    alignSelf: "center",
+    marginTop: 5,
+    fontFamily: typography.fontFamily.heading,
+    fontSize: 10,
+    textTransform: "uppercase",
+    letterSpacing: 0.8,
   },
   // Pill
   pill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
+    minWidth: 72,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 999,
   },
   pillEnabled: {
-    backgroundColor: appTheme.colors.textStrong,
+    backgroundColor: appTheme.colors.accentInk,
+    ...shadows.floating,
   },
   pillDisabled: {
-    backgroundColor: appTheme.colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: appTheme.colors.borderSubtle,
+    backgroundColor: appTheme.colors.accentSoft,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: appTheme.colors.borderAccent,
   },
   pillText: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 12,
-    letterSpacing: 0.2,
+    fontFamily: typography.fontFamily.headingSemiBold,
+    fontSize: 12.5,
   },
   pillTextEnabled: {
-    color: "#fff",
+    color: "#FFFFFF",
   },
   pillTextDisabled: {
-    color: appTheme.colors.textStrong,
+    color: appTheme.colors.accentInk,
   },
   // Apple Health badge
   healthBadge: {
@@ -570,8 +570,8 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 6,
-    backgroundColor: "#FFE3EA",
+    borderRadius: 999,
+    backgroundColor: "#FDEBEF",
   },
   healthBadgeText: {
     fontFamily: typography.fontFamily.monoMedium,
@@ -584,16 +584,12 @@ const styles = StyleSheet.create({
   // Empty state
   emptyState: {
     alignItems: "center",
-    paddingVertical: 40,
-    paddingHorizontal: 20,
-    backgroundColor: appTheme.colors.surface,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: appTheme.colors.borderSubtle,
+    paddingVertical: spacing.xl,
+    paddingHorizontal: spacing.lg,
   },
   emptyTitle: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 16,
+    fontFamily: typography.fontFamily.headingSemiBold,
+    fontSize: 17,
     color: appTheme.colors.textPrimary,
   },
   emptyBody: {

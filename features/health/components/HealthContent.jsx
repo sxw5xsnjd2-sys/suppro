@@ -1,13 +1,12 @@
 import React, { useMemo, useState } from "react";
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import Svg, { Path } from "react-native-svg";
-import { appTheme, typography } from "@/theme";
+import {
+  EmptyStateCard,
+  PrimaryCard,
+  SectionTitle,
+} from "@/components/common/ui";
+import { appTheme, spacing, typography } from "@/theme";
 import {
   INPUT_ARCHETYPES,
   MANUAL_ENTRY_SOURCE,
@@ -17,7 +16,6 @@ import {
 } from "@/features/health/metricDefinitions";
 import { useHealthStore } from "@/features/health/store";
 import { getEffectiveEntries } from "@/features/health/selectors";
-import { AddMetricModal } from "@/features/health/components/AddMetricModal";
 import {
   AddMetricPlaceholder,
   FullMetricCard,
@@ -85,19 +83,6 @@ function buildDisplayRows(enabledMetrics) {
   return rows;
 }
 
-function PlusIcon({ size = 16, color: c = appTheme.colors.textStrong }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
-      <Path
-        d="M8 3v10M3 8h10"
-        stroke={c}
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </Svg>
-  );
-}
-
 function IOSHealthConnectionCtaSlot() {
   const { IOSHealthConnectionCta } = require(
     "@/features/health/components/IOSHealthConnectionCta"
@@ -106,7 +91,49 @@ function IOSHealthConnectionCtaSlot() {
   return <IOSHealthConnectionCta />;
 }
 
-export function HealthContent({ requireSubscriptionAccess }) {
+// The day's highlight, on the brand gradient like Home's AI summary.
+function TodayCard({ loggedCount, totalCount }) {
+  const progress = totalCount ? Math.min(loggedCount / totalCount, 1) : 0;
+  const summary =
+    loggedCount === totalCount
+      ? "Everything logged for today"
+      : `${loggedCount} of ${totalCount} metrics logged`;
+
+  return (
+    <PrimaryCard variant="accent" style={styles.todayCard}>
+      <Text style={styles.todayEyebrow}>{formatHeaderDate()}</Text>
+      <View style={styles.todayHeadline}>
+        <Text style={styles.todayTitle}>Today</Text>
+        <Text
+          style={styles.todayCount}
+          accessibilityLabel={`${loggedCount} of ${totalCount} metrics logged today`}
+        >
+          {loggedCount}
+          <Text style={styles.todayCountTotal}>/{totalCount}</Text>
+        </Text>
+      </View>
+      <View
+        style={styles.progressTrack}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
+      </View>
+      <View style={styles.todayFooter}>
+        <Text style={styles.todaySummary} numberOfLines={1}>
+          {summary}
+        </Text>
+        {IS_APPLE_HEALTH_SUPPORTED_PLATFORM ? (
+          <IOSHealthConnectionCtaSlot />
+        ) : (
+          <Text style={styles.manualOnlyLabel}>Manual tracking</Text>
+        )}
+      </View>
+    </PrimaryCard>
+  );
+}
+
+export function HealthContent({ requireSubscriptionAccess, onAddMetric }) {
   const router = useRouter();
 
   const effectiveEntries = useHealthStore((state) => getEffectiveEntries(state));
@@ -114,7 +141,6 @@ export function HealthContent({ requireSubscriptionAccess }) {
   const addEntry = useHealthStore((state) => state.addEntry);
 
   const today = useMemo(() => todayYYYYMMDD(), []);
-  const [metricPickerOpen, setMetricPickerOpen] = useState(false);
 
   const normalizedMetrics = useMemo(() => {
     const currentMetrics = new Map(
@@ -156,6 +182,14 @@ export function HealthContent({ requireSubscriptionAccess }) {
     return next;
   }, [effectiveEntries, enabledMetrics]);
 
+  const loggedTodayCount = useMemo(
+    () =>
+      enabledMetrics.filter((m) =>
+        (entriesByMetric.get(m.key) ?? []).some((e) => e.date === today)
+      ).length,
+    [enabledMetrics, entriesByMetric, today]
+  );
+
   const displayRows = useMemo(() => buildDisplayRows(enabledMetrics), [enabledMetrics]);
 
   // Score draft values (live slider state, commited on change)
@@ -182,226 +216,159 @@ export function HealthContent({ requireSubscriptionAccess }) {
     });
   };
 
+  const openMetricDetail = (metric) => {
+    if (!requireSubscriptionAccess("health_metric_detail")) {
+      return;
+    }
+
+    router.push(`/health/${metric.key}`);
+  };
+
+  if (enabledMetrics.length === 0) {
+    return (
+      <EmptyStateCard
+        title="Track what your stack changes"
+        description="Pick a few daily metrics, then log them here alongside your supplement routine."
+        actionLabel="Pick metrics to track"
+        onActionPress={onAddMetric}
+      />
+    );
+  }
+
   return (
     <>
-      <View style={styles.header}>
-        <View style={styles.headerTop}>
-          <Text style={styles.headerTitle}>HEALTH</Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Add health metric"
-            onPress={() => {
-              if (!requireSubscriptionAccess("health_metrics")) {
-                return;
-              }
+      <TodayCard loggedCount={loggedTodayCount} totalCount={enabledMetrics.length} />
 
-              setMetricPickerOpen(true);
-            }}
-            style={({ pressed }) => [styles.addBtn, pressed && { opacity: 0.7 }]}
-          >
-            <PlusIcon size={16} />
-          </Pressable>
-        </View>
-        <Text style={styles.headerSubtitle}>
-          {formatHeaderDate()} · Tap any metric for details
-        </Text>
-      </View>
-
-      {enabledMetrics.length === 0 ? (
-        <View style={styles.emptyState}>
-          <Text style={styles.emptyTitle}>Track what your stack changes</Text>
-          <Text style={styles.emptyBody}>
-            Pick a few daily metrics, then log them inline alongside your supplement routine.
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Pick health metrics to track"
-            onPress={() => {
-              if (!requireSubscriptionAccess("health_metrics")) {
-                return;
-              }
-
-              setMetricPickerOpen(true);
-            }}
-            style={({ pressed }) => [styles.emptyAction, pressed && { opacity: 0.8 }]}
-          >
-            <Text style={styles.emptyActionText}>Pick metrics to track</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <View style={styles.feed}>
-          <View style={styles.sectionRow}>
-            <Text style={styles.sectionTitle}>Today</Text>
-            {IS_APPLE_HEALTH_SUPPORTED_PLATFORM ? (
-              <IOSHealthConnectionCtaSlot />
-            ) : (
-              <Text style={styles.manualOnlyLabel}>Manual tracking</Text>
-            )}
-          </View>
-
-          {displayRows.map((row, rowIndex) => {
-            if (row.type === "full") {
-              const m = row.metric;
-              const entries = entriesByMetric.get(m.key) ?? [];
-              const todayEntry = latestEntryForDate(entries, today);
-              return (
-                <FullMetricCard
-                  key={m.key}
-                  metric={m}
-                  todayEntry={todayEntry}
-                  entries={entries}
-                  onPress={() => {
-                    if (!requireSubscriptionAccess("health_metric_detail")) {
-                      return;
-                    }
-
-                    router.push(`/health/${m.key}`);
-                  }}
-                />
-              );
-            }
-
-            if (row.type === "halves") {
-              const key = `halves-${rowIndex}`;
-              return (
-                <View key={key} style={styles.halfRow}>
-                  {row.metrics.map((m) => {
-                    const entries = entriesByMetric.get(m.key) ?? [];
-                    return (
-                      <HalfMetricCard
-                        key={m.key}
-                        metric={m}
-                        entries={entries}
-                        value={getScoreValue(m)}
-                        onValueChange={(v) => handleScoreChange(m, v)}
-                        onPress={() => {
-                          if (!requireSubscriptionAccess("health_metric_detail")) {
-                            return;
-                          }
-
-                          router.push(`/health/${m.key}`);
-                        }}
-                      />
-                    );
-                  })}
-                  {row.showAdd && (
-                    <AddMetricPlaceholder
-                      onPress={() => {
-                        if (!requireSubscriptionAccess("health_metrics")) {
-                          return;
-                        }
-
-                        setMetricPickerOpen(true);
-                      }}
-                    />
-                  )}
-                </View>
-              );
-            }
-
-            return null;
-          })}
-        </View>
-      )}
-
-      <AddMetricModal
-        visible={metricPickerOpen}
-        onClose={() => setMetricPickerOpen(false)}
+      <SectionTitle
+        title="Your metrics"
+        subtitle="Tap any metric for trends and history"
+        style={styles.sectionTitle}
       />
+
+      <View style={styles.feed}>
+        {displayRows.map((row, rowIndex) => {
+          if (row.type === "full") {
+            const m = row.metric;
+            const entries = entriesByMetric.get(m.key) ?? [];
+            const todayEntry = latestEntryForDate(entries, today);
+            return (
+              <FullMetricCard
+                key={m.key}
+                metric={m}
+                todayEntry={todayEntry}
+                entries={entries}
+                onPress={() => openMetricDetail(m)}
+              />
+            );
+          }
+
+          if (row.type === "halves") {
+            const key = `halves-${rowIndex}`;
+            return (
+              <View key={key} style={styles.halfRow}>
+                {row.metrics.map((m) => {
+                  const entries = entriesByMetric.get(m.key) ?? [];
+                  return (
+                    <HalfMetricCard
+                      key={m.key}
+                      metric={m}
+                      entries={entries}
+                      value={getScoreValue(m)}
+                      onValueChange={(v) => handleScoreChange(m, v)}
+                      onPress={() => openMetricDetail(m)}
+                    />
+                  );
+                })}
+                {row.showAdd && <AddMetricPlaceholder onPress={onAddMetric} />}
+              </View>
+            );
+          }
+
+          return null;
+        })}
+      </View>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  header: {
-    paddingBottom: 12,
+  todayCard: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.md,
+    gap: spacing.sm,
   },
-  headerTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 6,
-  },
-  headerTitle: {
+  todayEyebrow: {
+    fontSize: 12,
     fontFamily: typography.fontFamily.heading,
-    fontSize: 24,
+    color: appTheme.colors.accentInk,
+    textTransform: "uppercase",
+    letterSpacing: 0.6,
+  },
+  todayHeadline: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+    gap: spacing.sm,
+  },
+  todayTitle: {
+    fontSize: 26,
+    lineHeight: 32,
+    fontFamily: typography.fontFamily.heading,
     color: appTheme.colors.textPrimary,
-    letterSpacing: -0.7,
+    letterSpacing: -0.6,
   },
-  addBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: appTheme.colors.surfaceOverlayStrong,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: appTheme.colors.textStrong,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.06,
-    shadowRadius: 2,
-    elevation: 1,
+  todayCount: {
+    fontSize: 26,
+    lineHeight: 32,
+    fontFamily: typography.fontFamily.heading,
+    color: appTheme.colors.textPrimary,
+    letterSpacing: -0.6,
   },
-  headerSubtitle: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 13,
+  todayCountTotal: {
+    fontSize: 16,
+    fontFamily: typography.fontFamily.headingSemiBold,
     color: appTheme.colors.textSecondary,
+    letterSpacing: 0,
   },
-  feed: {
-    gap: 12,
+  progressTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "rgba(255,255,255,0.7)",
+    overflow: "hidden",
   },
-  sectionRow: {
+  progressFill: {
+    height: "100%",
+    borderRadius: 3,
+    backgroundColor: appTheme.colors.accentInk,
+  },
+  todayFooter: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: spacing.sm,
+    marginTop: 2,
   },
-  sectionTitle: {
-    fontFamily: typography.fontFamily.headingBlack,
-    fontSize: 22,
-    color: appTheme.colors.textPrimary,
-    letterSpacing: -0.4,
-    marginTop: 8,
-    marginBottom: 2,
-    paddingLeft: 4,
+  todaySummary: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 13,
+    fontFamily: typography.fontFamily.bodyMedium,
+    color: appTheme.colors.textBody,
   },
   manualOnlyLabel: {
     fontFamily: typography.fontFamily.bodyMedium,
     fontSize: 12,
     color: appTheme.colors.textSecondary,
   },
+  sectionTitle: {
+    marginTop: spacing.xs,
+  },
+  feed: {
+    gap: 12,
+  },
   halfRow: {
     flexDirection: "row",
-    gap: 10,
-  },
-  emptyState: {
-    marginTop: 40,
-    gap: 10,
-    alignItems: "center",
-    paddingHorizontal: 8,
-  },
-  emptyTitle: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 18,
-    color: appTheme.colors.textPrimary,
-    textAlign: "center",
-    letterSpacing: -0.3,
-  },
-  emptyBody: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 14,
-    color: appTheme.colors.textSecondary,
-    textAlign: "center",
-    lineHeight: 20,
-  },
-  emptyAction: {
-    marginTop: 8,
-    backgroundColor: appTheme.colors.textStrong,
-    borderRadius: 999,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-  },
-  emptyActionText: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 14,
-    color: appTheme.colors.surface,
+    gap: 12,
   },
 });
