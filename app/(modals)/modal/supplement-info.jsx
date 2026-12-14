@@ -42,6 +42,13 @@ import {
   buildScannedSupplementFailurePayload,
   buildScannedSupplementPayload,
 } from "@/features/scanner/buildScannedSupplementPayload";
+import {
+  ADD_LABEL_FIRST_MESSAGE,
+  ADD_LABEL_FIRST_TITLE,
+  ADD_TO_STACK_ACTIONS,
+  SCAN_LABEL_TO_ADD_MESSAGE,
+  getAddToStackAction,
+} from "@/features/scanner/addToStackReadiness";
 import { leaveTopLevelScanModal } from "@/features/scanner/navigation";
 import {
   applyScanResultIfCurrent,
@@ -2056,6 +2063,23 @@ export default function SupplementInfoModal() {
 
     if (isLiveScanSource) {
       if (data?.id && data?.catalogType) {
+        const addAction = getAddToStackAction({
+          isSupplementProduct:
+            data.catalogType === CATALOG_TYPES.SUPPLEMENT_PRODUCT,
+          hasLinkedIngredientRows: data?.hasLinkedIngredientRows,
+          canImproveWithPhotos: canImproveScanWithPhotos,
+        });
+        if (addAction === ADD_TO_STACK_ACTIONS.OFFER_PHOTOS) {
+          Alert.alert(ADD_LABEL_FIRST_TITLE, ADD_LABEL_FIRST_MESSAGE, [
+            { text: "Not now", style: "cancel" },
+            { text: "Take label photos", onPress: handleImproveScanWithPhotos },
+          ]);
+          return;
+        }
+        if (addAction === ADD_TO_STACK_ACTIONS.EXPLAIN) {
+          Alert.alert(ADD_LABEL_FIRST_TITLE, SCAN_LABEL_TO_ADD_MESSAGE);
+          return;
+        }
         router.push({
           pathname: "/(modals)/modal/supplement",
           params: {
@@ -2205,8 +2229,8 @@ export default function SupplementInfoModal() {
       scanAccess,
     });
     if (productAddition.kind === PRODUCT_ADDITION_KINDS.LIMIT_REACHED) {
-      Alert.alert("Monthly limit for adding products", productAddition.message, [
-        { text: "OK", style: "cancel" },
+      Alert.alert(productAddition.title, productAddition.message, [
+        { text: "Not now", style: "cancel" },
         { text: "See SUPPRO Premium", onPress: () => openSubscriptionPaywall() },
       ]);
       return;

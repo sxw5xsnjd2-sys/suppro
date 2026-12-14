@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Keyboard,
@@ -20,7 +20,6 @@ import {
   describeProductAddition,
   formatScanAllowanceLabel,
   PRODUCT_ADDITION_KINDS,
-  METERED_FEATURES,
 } from "@/features/subscriptions/featureAccess";
 import { leaveScannerScreen } from "@/features/scanner/navigation";
 import { buildScannedSupplementPayload } from "@/features/scanner/buildScannedSupplementPayload";
@@ -136,11 +135,14 @@ async function saveUsableScanHistory({
   logScanTiming(scanRequestId, "background_scan_history_completed");
 }
 
+// After the scan-limit paywall closes, the camera waits this long before
+// opening it again, so a barcode still in view doesn't reopen it at once.
+const SCAN_LIMIT_PAYWALL_PAUSE_MS = 4000;
+
 export default function ScannerScreen() {
   const {
     openSubscriptionPaywall,
     refreshAccountAccess,
-    requireMeteredAccess,
     requireSubscriptionAccess,
     scanAccess,
   } = useSubscriptionAccess();
@@ -155,6 +157,11 @@ export default function ScannerScreen() {
   const cameraRef = useRef(null);
   const hasRequestedRef = useRef(false);
   const hasScannedRef = useRef(false);
+  const scanLimitPaywallRef = useRef({
+    open: false,
+    closedAt: 0,
+    openedSinceFocus: false,
+  });
   const resetScan = useScannerStore((state) => state.resetScan);
   const processBarcode = useScannerStore((state) => state.processBarcode);
   const setPermissionState = useScannerStore(
@@ -182,6 +189,13 @@ export default function ScannerScreen() {
       setManualBarcodeText("");
       return;
     }
+    // Back from the in-app paywall screen: the pause starts now, not when
+    // that screen opened.
+    const paywallState = scanLimitPaywallRef.current;
+    if (paywallState.openedSinceFocus) {
+      paywallState.openedSinceFocus = false;
+      paywallState.closedAt = Date.now();
+    }
     resetScan();
     setHasScanned(false);
     hasScannedRef.current = false;
@@ -200,16 +214,45 @@ export default function ScannerScreen() {
     );
   }, []);
 
-  // Scanning is free within the monthly allowance. When the server reports
-  // it used up (another device may have spent it), the scan is discarded with
-  // no lookup done and the paywall is offered.
+  // Scanning is free within the monthly allowance. With none left, a
+  // detected barcode opens the Premium paywall instead of being looked up
+  // (the in-app paywall screen if RevenueCat can't show its own). The camera
+  // stays live: only one paywall opens at a time (the camera keeps reporting
+  // a barcode in view), and after it closes the camera waits briefly before
+  // opening it again. The server still enforces the allowance.
+  const openScanLimitPaywall = useCallback(
+    ({ immediate = false } = {}) => {
+      const paywallState = scanLimitPaywallRef.current;
+      if (paywallState.open) return;
+      if (
+        !immediate &&
+        Date.now() - paywallState.closedAt < SCAN_LIMIT_PAYWALL_PAUSE_MS
+      ) {
+        return;
+      }
+      paywallState.open = true;
+      paywallState.openedSinceFocus = true;
+      Promise.resolve(openSubscriptionPaywall())
+        .catch(() => false)
+        .finally(() => {
+          paywallState.open = false;
+          paywallState.closedAt = Date.now();
+        });
+    },
+    [openSubscriptionPaywall]
+  );
+
+  // When the server reports the allowance used up (another device may have
+  // spent it), the scan is discarded with no lookup done, the allowance is
+  // re-read and the paywall opens.
   useEffect(() => {
     if (scannerStatus !== "quota_exceeded") return;
     resetScan();
     setHasScanned(false);
     hasScannedRef.current = false;
-    openSubscriptionPaywall();
-  }, [openSubscriptionPaywall, resetScan, scannerStatus]);
+    refreshAccountAccess();
+    openScanLimitPaywall({ immediate: true });
+  }, [openScanLimitPaywall, refreshAccountAccess, resetScan, scannerStatus]);
 
   useEffect(() => {
     if (!isFocused || !permission || hasRequestedRef.current) return;
@@ -274,8 +317,8 @@ export default function ScannerScreen() {
     // All of this month's free additions are used: explain, and don't open
     // the camera. The server already released this scan uncharged.
     if (additionLimitReached) {
-      Alert.alert("Monthly limit for adding products", productAddition.message, [
-        { text: "OK", style: "cancel" },
+      Alert.alert(productAddition.title, productAddition.message, [
+        { text: "Not now", style: "cancel" },
         { text: "See SUPPRO Premium", onPress: () => openSubscriptionPaywall() },
       ]);
       return;
@@ -298,10 +341,10 @@ export default function ScannerScreen() {
   };
 
   const handleManualBarcodeSubmit = async () => {
-    if (
-      !requireSubscriptionAccess("scanner") ||
-      !requireMeteredAccess(METERED_FEATURES.SCAN)
-    ) {
+    if (!requireSubscriptionAccess("scanner")) return;
+    if (scanAccess.status === "exhausted") {
+      Keyboard.dismiss();
+      openScanLimitPaywall({ immediate: true });
       return;
     }
 
@@ -402,10 +445,9 @@ export default function ScannerScreen() {
   const handleBarcodeScanned = async (event) => {
     if (!isFocused || hasScannedRef.current || hasScanned) return;
 
-    if (
-      !requireSubscriptionAccess("scanner") ||
-      !requireMeteredAccess(METERED_FEATURES.SCAN)
-    ) {
+    if (!requireSubscriptionAccess("scanner")) return;
+    if (scanAccess.status === "exhausted") {
+      openScanLimitPaywall();
       return;
     }
 

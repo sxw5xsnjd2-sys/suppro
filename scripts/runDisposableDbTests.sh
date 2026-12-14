@@ -6,6 +6,7 @@
 #   bash scripts/runDisposableDbTests.sh supabase/tests/monthly_allowances_test.sql
 #   bash scripts/runDisposableDbTests.sh --keep-image # keep the image afterwards
 #   bash scripts/runDisposableDbTests.sh --with-deferred  # also Phase 3 SQL
+#   bash scripts/runDisposableDbTests.sh --production-defaults  # hosted grants
 #
 # What it does
 #   1. Checks Docker and free disk space. At least 5 GB must remain free after
@@ -22,6 +23,11 @@
 #      free scan. By default this is the Phase 1 state. --with-deferred then
 #      applies supabase/migrations-deferred/*.sql (the evidence lockdown, not
 #      yet released) and also runs supabase/migrations-deferred/tests/*.sql.
+#      --production-defaults first gives the postgres role the hosted
+#      project's default privileges in public (ALL on new tables and
+#      sequences, EXECUTE on new functions, for anon, authenticated and
+#      service_role), so migrations that forget an explicit revoke fail their
+#      privilege tests here. The pinned image's own defaults are narrower.
 #   4. Removes the container and its anonymous volume, and the image if this
 #      run downloaded it. Other containers, volumes and images are untouched.
 #
@@ -83,6 +89,7 @@ DEFERRED_TESTS_DIR="${DEFERRED_DIR}/tests"
 DRY_RUN=0
 KEEP_IMAGE=0
 WITH_DEFERRED=0
+PRODUCTION_DEFAULTS=0
 TEST_FILES=()
 DEFERRED_TEST_FILES=()
 
@@ -97,7 +104,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; FAILURES=$((FAILURES + 1)); }
 die() { printf 'ERROR: %s\n' "$2" >&2; exit "$1"; }
 
 usage() {
-  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -105,6 +112,7 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY_RUN=1 ;;
     --keep-image) KEEP_IMAGE=1 ;;
     --with-deferred) WITH_DEFERRED=1 ;;
+    --production-defaults) PRODUCTION_DEFAULTS=1 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; die 2 "Unknown option: $1" ;;
     *) TEST_FILES+=("$1") ;;
@@ -374,6 +382,24 @@ apply_migrations() {
     return 1
   fi
 
+  if [ "$PRODUCTION_DEFAULTS" -eq 1 ]; then
+    log "Applying the hosted project's default privileges..."
+    if ! output="$(psql_stdin supabase_admin -q 2>&1 <<'SQL'
+alter default privileges for role postgres in schema public
+  grant all on tables to anon, authenticated, service_role;
+alter default privileges for role postgres in schema public
+  grant all on sequences to anon, authenticated, service_role;
+alter default privileges for role postgres in schema public
+  grant all on functions to anon, authenticated, service_role;
+alter default privileges for role postgres grant execute on functions to public;
+SQL
+)"; then
+      printf '%s\n' "$output" | grep -v NOTICE >&2
+      fail "Production default privileges couldn't be applied."
+      return 1
+    fi
+  fi
+
   log "Applying migrations..."
   for file in $(ls "$MIGRATIONS_DIR"/*.sql | sort); do
     if ! output="$(psql_file postgres \
@@ -476,6 +502,48 @@ SQL
   return 1
 }
 
+# Hold the final quota slot and a new catalogue row in one transaction.
+# Independent sessions must observe the committed winners, even across UPC forms.
+run_catalogue_quota_race() {
+  local first second job
+  first="$(mktemp "${TMPDIR:-/tmp}/suppro-catalogue-race.XXXXXX")" || return 1
+  docker exec -i "$CONTAINER_NAME" psql -X -U postgres -d postgres -Atq -v ON_ERROR_STOP=1 >"$first" 2>&1 <<'SQL' &
+set role service_role;
+begin;
+select allowed from public.enforce_edge_function_quota('00000000-0000-4000-8000-000000000001','test_global_race',600,5,1);
+select public.persist_scan_catalogue_product('712345678905','dsld','Verified fixture','{"activeIngredients":[{"name":"Mineral"}]}')->>'createdProduct';
+select pg_sleep(2);
+commit;
+SQL
+  job=$!
+  # Poll the test session's advisory lock so session B always starts second.
+  local ready=0
+  for _ in {1..50}; do
+    if psql_stdin postgres -Atq <<'SQL' | grep -qx t; then
+select exists(select 1 from pg_locks where locktype='advisory' and granted and
+  ((classid::bigint << 32) | objid::bigint) = hashtextextended('test_global_race:00000000-0000-4000-8000-000000000001',0));
+SQL
+      ready=1
+      break
+    fi
+    sleep 0.05
+  done
+  second="$(psql_stdin postgres -Atq <<'SQL'
+set role service_role;
+select allowed from public.enforce_edge_function_quota('00000000-0000-4000-8000-000000000001','test_global_race',600,5,1);
+select public.persist_scan_catalogue_product('0712345678905','go_upc','Other fixture','{}')->'master'->>'display_name';
+select count(*) from public.off_products where barcode in ('712345678905','0712345678905');
+SQL
+)"
+  if wait "$job" && [ "$ready" -eq 1 ] && grep -qx 'true' "$first" && grep -qx t "$first" &&
+     [ "$second" = $'f\nVerified fixture\n1' ]; then
+    log "PASS concurrent global quota and UPC/EAN catalogue writes"
+  else
+    fail "Concurrent quota/catalogue results differed from the expected winners: $second"
+  fi
+  rm -f "$first"
+}
+
 # --- Main ---------------------------------------------------------------------
 
 command -v docker >/dev/null 2>&1 || die 2 "Docker isn't installed."
@@ -533,6 +601,7 @@ if apply_migrations; then
     done
   fi
   run_race_check
+  run_catalogue_quota_race
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

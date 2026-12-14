@@ -165,3 +165,20 @@ export function validateQueueMissingActiveIngredientsRequest(rawBodyText) {
     },
   };
 }
+
+
+// The client selects unresolved names. Only the catalogue spelling can be stored.
+export function selectCatalogueReviewIngredients(requested, masterRows) {
+  const selected = new Set(requested.map((row) => row.normalized_name));
+  const seen = new Set();
+  const ingredients = [];
+  for (const row of Array.isArray(masterRows) ? masterRows : []) {
+    const display = ingredientDisplayName(row).slice(0, MAX_INGREDIENT_NAME_LENGTH);
+    const name = normalizeBroadIngredientName(display);
+    if (selected.has(name) && !seen.has(name)) {
+      seen.add(name);
+      ingredients.push({ normalized_name: name, display_name: display });
+    }
+  }
+  return ingredients;
+}

@@ -144,6 +144,54 @@ export const EDGE_FUNCTION_QUOTAS = {
     dailyLimitMessage:
       "Daily research limit reached. Please try again tomorrow.",
   },
+  // Catalogue saves started by a member (directly, or through scan-barcode).
+  "persist-product": {
+    quotaKey: "persist_product",
+    functionName: "persist-go-upc-product",
+    shortWindowSeconds: 600,
+    shortWindowLimit: 20,
+    dailyLimit: 80,
+    shortWindowMessage:
+      "Too many products saved. Please wait a few minutes and try again.",
+    dailyLimitMessage:
+      "Daily product save limit reached. Please try again tomorrow.",
+  },
+  // Every member's saves together, in one shared bucket. The daily limit is
+  // PERSIST_PRODUCT_GLOBAL_DAILY_LIMIT (default 500).
+  "persist-product-global": {
+    quotaKey: "persist_product_global",
+    functionName: "persist-go-upc-product",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 100,
+    dailyLimit: 500,
+    shortWindowMessage:
+      "Product saving is busy. Please try again in a minute.",
+    dailyLimitMessage:
+      "Product saving is paused for today. Please try again tomorrow.",
+  },
+  // Paid AI ingredient research (off unless PERSIST_AI_ENRICHMENT_ENABLED).
+  "persist-ai-enrichment": {
+    quotaKey: "persist_ai_enrichment",
+    functionName: "persist-go-upc-product",
+    shortWindowSeconds: 600,
+    shortWindowLimit: 5,
+    dailyLimit: 20,
+    shortWindowMessage:
+      "Too many ingredient lookups. Please wait a few minutes and try again.",
+    dailyLimitMessage:
+      "Daily ingredient lookup limit reached. Please try again tomorrow.",
+  },
+  "persist-ai-enrichment-global": {
+    quotaKey: "persist_ai_enrichment_global",
+    functionName: "persist-go-upc-product",
+    shortWindowSeconds: 60,
+    shortWindowLimit: 20,
+    dailyLimit: 100,
+    shortWindowMessage:
+      "Ingredient lookups are busy. Please try again in a minute.",
+    dailyLimitMessage:
+      "Ingredient lookups are paused for today. Please try again tomorrow.",
+  },
   "resolve-supplement-product": {
     quotaKey: "resolve_supplement_product",
     functionName: "resolve-supplement-product",

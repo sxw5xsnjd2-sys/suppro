@@ -77,6 +77,7 @@ export async function persistGoUpcProduct(product, barcodeType, telemetry) {
     const { data, error } = await supabase.functions.invoke(
       "persist-go-upc-product",
       {
+        timeout: 1500,
         headers: {
           Authorization: `Bearer ${accessToken}`,
           ...getLatencyTraceHeaders(telemetry),
@@ -194,9 +195,12 @@ export async function persistDsldProduct(product, barcodeType, telemetry) {
           { provider: "supabase" }
         )
       : getAccessTokenOrCreateSession());
+    // The server re-reads the label from NIH (up to 4 s) before saving, so
+    // allow for that: giving up sooner loses the product id for this scan.
     const { data, error } = await supabase.functions.invoke(
       "persist-go-upc-product",
       {
+        timeout: 6000,
         headers: {
           Authorization: `Bearer ${accessToken}`,
           ...getLatencyTraceHeaders(telemetry),

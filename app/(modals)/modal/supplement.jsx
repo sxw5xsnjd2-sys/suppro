@@ -35,6 +35,10 @@ import {
   getSupplementScheduleLabel,
   normalizeSupplementSchedule,
 } from "@/features/supplements/schedule";
+import {
+  ADD_LABEL_FIRST_TITLE,
+  SCAN_LABEL_TO_ADD_MESSAGE,
+} from "@/features/scanner/addToStackReadiness";
 import { useScannerStore } from "@/features/scanner/store";
 import {
   getTrackedScanMatchedIngredients,
@@ -493,10 +497,7 @@ export default function SupplementModal() {
             telemetry: latencyTrace,
           });
         if (!productLinkedIngredients.length) {
-          Alert.alert(
-            "Could not add supplement",
-            "This supplement product does not have linked active ingredients yet."
-          );
+          Alert.alert(ADD_LABEL_FIRST_TITLE, SCAN_LABEL_TO_ADD_MESSAGE);
           return;
         }
         payload.scanSource = null;

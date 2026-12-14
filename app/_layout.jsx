@@ -52,6 +52,7 @@ import {
 } from "@/features/stacks/publicStack";
 import { GlobalToast } from "@/components/common/ui/GlobalToast";
 import { PremiumTapGateHost } from "@/features/subscriptions/components/PremiumTapGateHost";
+import { syncChatAccount } from "@/features/ai/store";
 import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
 import { clearProductRankingSessionCache } from "@/features/supplements/productRankingSessionCache";
 import { hasNonAnonymousUser } from "@src/lib/authState";
@@ -238,6 +239,7 @@ function RootNavigator() {
           if (useAccountAccessStore.getState().accountId !== accessAccountId) {
             clearProductRankingSessionCache();
           }
+          syncChatAccount(accessAccountId);
           useAccountAccessStore.getState().setAccount(accessAccountId);
           setGateState(nextState);
         }

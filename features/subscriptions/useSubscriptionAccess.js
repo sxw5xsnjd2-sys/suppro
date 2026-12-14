@@ -113,7 +113,9 @@ export function useSubscriptionAccess() {
   }, [accountAccess, accountAccessStatus, clientAccessState]);
 
   const {
+    configurationError,
     customerInfo,
+    isReady,
     currentOffering,
     entitlementId,
     lapsedOffering,
@@ -152,9 +154,20 @@ export function useSubscriptionAccess() {
         return false;
       }
 
-      if (!uiAvailable) {
+      // RevenueCat's own paywall only opens once RevenueCat is set up and
+      // has checked the status (isReady); before that presentPremiumPaywall
+      // returns at once with nothing on screen. Otherwise the in-app paywall
+      // screen opens instead, and it never waits on a RevenueCat that can't
+      // load: builds without purchases (purchasesUnavailable) see what
+      // Premium includes and Close at once; a failed setup or status check
+      // (configurationError, statusCheckError) gets Try again and Close; a
+      // RevenueCat still starting up shows brief activity, then its paywall.
+      if (!uiAvailable || !isReady || configurationError) {
         markTapTiming("paywall route requested");
-        router.push(SUBSCRIPTION_PAYWALL_HREF);
+        // With replace (a Premium-only screen), the paywall screen takes its
+        // place, so closing it leaves that screen as a dismissal would.
+        if (replace) router.replace(SUBSCRIPTION_PAYWALL_HREF);
+        else router.push(SUBSCRIPTION_PAYWALL_HREF);
         return false;
       }
 
@@ -192,9 +205,11 @@ export function useSubscriptionAccess() {
       return unlocked;
     },
     [
+      configurationError,
       currentOffering,
       customerInfo,
       entitlementId,
+      isReady,
       lapsedOffering,
       presentPremiumPaywall,
       refreshAccountAccess,

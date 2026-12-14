@@ -199,6 +199,12 @@ export function isScanQuotaExceededFailure(error) {
   return trimString(error?.code).toLowerCase() === SCAN_QUOTA_EXCEEDED_CODE;
 }
 
+// This month's free photo recoveries are used up (the store refuses the
+// photos before sending them; the scan was released uncharged).
+export function isScanRecoveryLimitFailure(error) {
+  return trimString(error?.code).toLowerCase() === "scan_recovery_limit";
+}
+
 export function normalizeBarcodeScanFailure(error) {
   const category = getScannerFailureCategory(error);
   const code = trimString(error?.code).toLowerCase() || null;

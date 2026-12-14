@@ -87,6 +87,11 @@ export async function lookupBarcodeProviders({
   return {
     product: data.product,
     provider: typeof data.provider === "string" ? data.provider : null,
+    // The catalogue record the server saved from its own copy, or null.
+    persisted:
+      data.persisted && typeof data.persisted === "object" && data.persisted.productId
+        ? data.persisted
+        : null,
     finalized:
       purpose === "product" &&
       typeof data.product.ingredientsText === "string" &&

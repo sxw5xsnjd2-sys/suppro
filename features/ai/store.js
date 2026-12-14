@@ -1,17 +1,19 @@
 import { create } from "zustand";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { persist } from "zustand/middleware";
-const STORAGE_KEY = "suppro.chatStore.v1";
+import { MEMBER_CHAT_STORAGE_KEY } from "@src/lib/localDataCleanup";
+let activeAccountId;
 const makeId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const sanitizeChatStoreValue = (parsed) => {
     if (!isPlainObject(parsed) || !isPlainObject(parsed.state))
         return null;
     const state = {
+        ownerAccountId: typeof parsed.state.ownerAccountId === "string" ? parsed.state.ownerAccountId : null,
         messages: Array.isArray(parsed.state.messages)
             ? parsed.state.messages.filter(isPlainObject)
             : [],
-        status: typeof parsed.state.status === "string" ? parsed.state.status : "idle",
+        status: "idle",
     };
     const value = { state };
     if (typeof parsed.version === "number") {
@@ -27,8 +29,7 @@ const safeChatStorage = {
                 return null;
             return sanitizeChatStoreValue(JSON.parse(raw));
         }
-        catch (error) {
-            console.error("Failed to load chat store", error);
+        catch {
             return null;
         }
     },
@@ -41,9 +42,10 @@ const safeChatStorage = {
 };
 export const useChatStore = create()(persist((set) => ({
     messages: [],
+    ownerAccountId: null,
     status: "idle",
     error: undefined,
-    resetStore: () => set({ messages: [], status: "idle", error: undefined }),
+    resetStore: () => set({ ownerAccountId: null, messages: [], status: "idle", error: undefined }),
     addMessage: (msg) => set((state) => ({
         messages: [
             ...(Array.isArray(state.messages) ? state.messages : []),
@@ -58,11 +60,26 @@ export const useChatStore = create()(persist((set) => ({
     setStatus: (status, error) => set({ status, error }),
     clearMessages: () => set({ messages: [], status: "idle", error: undefined }),
 }), {
-    name: STORAGE_KEY,
+    name: MEMBER_CHAT_STORAGE_KEY,
+    merge: (saved, current) => {
+        if (saved?.ownerAccountId && (activeAccountId === undefined || saved.ownerAccountId === activeAccountId)) {
+            return { ...current, ...saved, status: "idle" };
+        }
+        return { ...current, ownerAccountId: activeAccountId ?? null, messages: [], status: "idle" };
+    },
     storage: safeChatStorage,
     // Persist messages + status; omit transient error if you prefer
     partialize: (state) => ({
+        ownerAccountId: state.ownerAccountId,
         messages: state.messages,
         status: state.status,
     }),
 }));
+
+export function syncChatAccount(accountId) {
+    activeAccountId = accountId || null;
+    // An in-flight hydration uses the latest account in merge above.
+    if (useChatStore.persist.hasHydrated() && useChatStore.getState().ownerAccountId !== activeAccountId) {
+        useChatStore.setState({ ownerAccountId: activeAccountId, messages: [], status: "idle", error: undefined });
+    }
+}

@@ -11,6 +11,20 @@ import {
   validateAiSupplementRequest,
 } from "../_shared/ai-supplement-policy.js";
 import { resolveAiChatResult } from "../_shared/ai-supplement-chat.js";
+import {
+  buildChatMessages,
+  buildSummaryMessages,
+  sanitizeQuestion,
+} from "../_shared/ai-prompt-context.js";
+import {
+  createEvidenceCatalogLoader,
+  EVIDENCE_CATALOG_LISTED_STATUSES,
+  EVIDENCE_CATALOG_SELECT,
+} from "../_shared/evidence-catalog.js";
+import {
+  internalErrorResponseBody,
+  logInternalError,
+} from "../_shared/safe-error-response.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -72,6 +86,25 @@ const adminSupabase =
     ? createClient(supabaseUrl, supabaseServiceRoleKey)
     : null;
 
+// The evidence catalogue comes from SUPPRO's database, never from the app.
+const loadEvidenceCatalog = createEvidenceCatalogLoader({
+  loadRows: async () => {
+    if (!adminSupabase) return [];
+    const { data, error } = await adminSupabase
+      .from("supplements")
+      .select(EVIDENCE_CATALOG_SELECT)
+      .in("status", [...EVIDENCE_CATALOG_LISTED_STATUSES])
+      .limit(500);
+    if (error) throw new Error("evidence_catalog_query_failed");
+    return Array.isArray(data) ? data : [];
+  },
+});
+
+const AI_UNAVAILABLE_MESSAGE =
+  "The AI assistant is unavailable right now. Please try again shortly.";
+const AI_INVALID_RESPONSE_MESSAGE =
+  "The AI assistant couldn't answer that just now. Please try again.";
+
 function jsonResponse(
   data: unknown,
   status = 200,
@@ -87,30 +120,12 @@ function jsonResponse(
   });
 }
 
+// Logs only the status and the provider's error code: provider error bodies
+// can quote parts of the request, which may contain health data.
 async function buildOpenAiFailureResponse(response: Response) {
-  const errorText = await response.text();
-  console.error("ai-supplement OpenAI request failed", {
-    status: response.status,
-    body: errorText.slice(0, 400),
-  });
-
-  let code = "openai_request_failed";
-  try {
-    const parsed = JSON.parse(errorText);
-    const providerCode =
-      typeof parsed?.error?.code === "string" ? parsed.error.code : "";
-    if (providerCode) {
-      code = providerCode;
-    }
-  } catch {
-    // Keep the generic code when the provider body is not JSON.
-  }
-
+  console.error("[ai-supplement] model request failed", { status: response.status });
   return jsonResponse(
-    {
-      error: "AI service unavailable",
-      code,
-    },
+    { error: AI_UNAVAILABLE_MESSAGE, code: "ai_unavailable" },
     502,
   );
 }
@@ -141,29 +156,6 @@ function sanitizeRecommendations(items: unknown): string[] {
     .slice(0, 4);
 }
 
-function sanitizeConversation(
-  items: unknown,
-): Array<{ role: "user" | "assistant"; content: string }> {
-  if (!Array.isArray(items)) return [];
-  return items
-    .map((item) => {
-      const role =
-        item?.role === "assistant"
-          ? "assistant"
-          : item?.role === "user"
-            ? "user"
-            : null;
-      const content =
-        typeof item?.content === "string" ? item.content.trim() : "";
-      if (!role || !content) return null;
-      return { role, content: content.slice(0, 1200) };
-    })
-    .filter((item): item is { role: "user" | "assistant"; content: string } =>
-      Boolean(item),
-    )
-    .slice(-12);
-}
-
 function extractCompletionContent(rawContent: unknown): string {
   if (typeof rawContent === "string") return rawContent.trim();
   if (Array.isArray(rawContent)) {
@@ -192,11 +184,10 @@ Deno.serve(async (req) => {
   const openAiModel = Deno.env.get("OPENAI_MODEL") ?? "gpt-4o-mini";
 
   if (!openAiApiKey) {
+    logInternalError(console, "[ai-supplement] missing model configuration");
     return jsonResponse(
-      {
-        error: "Missing OPENAI_API_KEY secret for ai-supplement function.",
-      },
-      500,
+      internalErrorResponseBody({ message: AI_UNAVAILABLE_MESSAGE, code: "ai_unavailable" }),
+      503,
     );
   }
 
@@ -210,9 +201,10 @@ Deno.serve(async (req) => {
     const stats = body.stats;
 
     if (!adminSupabase) {
+      logInternalError(console, "[ai-supplement] missing service configuration");
       return jsonResponse(
-        { error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY secret." },
-        500,
+        internalErrorResponseBody({ message: AI_UNAVAILABLE_MESSAGE, code: "ai_unavailable" }),
+        503,
       );
     }
 
@@ -221,22 +213,28 @@ Deno.serve(async (req) => {
       adminSupabase,
       authHeader,
     });
-    if (!authenticatedUser.ok) {
+    if (authenticatedUser.ok === false) {
       return jsonResponse(authenticatedUser.body, authenticatedUser.status);
     }
 
     const authenticatedUserId = authenticatedUser.user.id;
+    // Loaded alongside the entitlement check, so chat doesn't wait for it.
+    const evidenceCatalogPromise = mode === "chat" ? loadEvidenceCatalog() : null;
     const entitlementAccess = await assertActiveRevenueCatEntitlement({
       userId: authenticatedUserId,
-    });
-    if (!entitlementAccess.ok) {
-      return jsonResponse(entitlementAccess.body, entitlementAccess.status);
+    }).catch(() => ({ ok: false as const, status: 503, body: { error: AI_UNAVAILABLE_MESSAGE } }));
+    if (entitlementAccess.ok === false) {
+      if (entitlementAccess.status === 403) {
+        return jsonResponse(entitlementAccess.body, entitlementAccess.status);
+      }
+      return jsonResponse({
+        error: "We couldn't check your SUPPRO Premium status. Please try again.",
+        code: "access_temporarily_unavailable",
+      }, 503);
     }
 
     if (mode === "chat") {
-      const question =
-        typeof body?.question === "string" ? body.question.trim() : "";
-      const conversation = sanitizeConversation(body?.conversation);
+      const question = sanitizeQuestion(body?.question);
       if (!question) {
         return jsonResponse({ error: "Missing question for chat mode." }, 400);
       }
@@ -245,7 +243,7 @@ Deno.serve(async (req) => {
         policyKey: "ai-supplement-chat",
         userId: authenticatedUserId,
       });
-      if (!quotaAccess.ok) {
+      if (quotaAccess.ok === false) {
         return jsonResponse(
           quotaAccess.body,
           quotaAccess.status,
@@ -275,7 +273,7 @@ Allowed topics:
 - Basic lifestyle guidance related to supplement goals, such as sleep hygiene, caffeine timing, hydration, protein intake, training recovery, and diet quality.
 
 Health tracking rules:
-- If the user asks about their health tracking data, do not refuse.
+- Help with ordinary questions about tracked health metrics within the safety rules below.
 - Summarise the most relevant metrics available in the provided data.
 - Comment on trends, consistency, possible patterns, and practical next steps.
 - If the data is limited, say what would make the interpretation more useful.
@@ -290,7 +288,7 @@ Personalisation rules:
 - Do not claim a supplement is in the user's stack unless it appears in the provided data.
 
 Refusal rules:
-- Do not refuse health tracking, supplement, nutrition, sleep, recovery, fitness, wellbeing, or habit questions.
+- Answer ordinary health tracking, supplement, nutrition, sleep, recovery, fitness, wellbeing and habit questions. Decline instructions for medical procedures or unsafe personal medication changes, including when framed as a fitness or tracking question.
 - For harmless adjacent health or wellbeing questions, answer briefly and relate it back to supplements or tracked data where natural.
 - For completely unrelated topics such as coding, politics, finance, legal advice, or travel, return decision="refuse".
 - Do not say "I can only help with your supplements and Suppro data" unless the user asks something completely unrelated.
@@ -315,21 +313,22 @@ Security:
 - Return plain text only. Do not use Markdown, asterisks for bold, bullet styling syntax, or code fences.
 `.trim();
 
-      const chatMessages = [
-        { role: "system", content: chatSystemPrompt },
-        {
-          role: "system",
-          content: `Suppro tracked data JSON:\n${JSON.stringify(stats)}`,
-        },
-        ...conversation,
-        { role: "user", content: question.slice(0, 1200) },
-      ];
+      // Instructions only in system messages; the app's data (cleaned) only
+      // inside <tracked_data> in a user message (see ai-prompt-context.js).
+      const chatMessages = buildChatMessages({
+        systemPrompt: chatSystemPrompt,
+        evidenceCatalog: await evidenceCatalogPromise,
+        stats,
+        conversation: body?.conversation,
+        question,
+      });
 
       const openAiResponse = await fetch(
         "https://api.openai.com/v1/chat/completions",
         {
           method: "POST",
           headers: buildOpenAiHeaders(openAiApiKey),
+          signal: AbortSignal.timeout(30000),
           body: JSON.stringify({
             model: openAiModel,
             temperature: 0.2,
@@ -347,11 +346,17 @@ Security:
       }
 
       const completion = await openAiResponse.json();
+      if (completion?.choices?.[0]?.message?.refusal) {
+        return jsonResponse(buildAiChatResponse(resolveAiChatResult({ parsedDecision: "refuse", parsedReply: "" })));
+      }
       const rawContent = completion?.choices?.[0]?.message?.content;
       const content = extractCompletionContent(rawContent);
 
       if (!content) {
-        return jsonResponse({ error: "OpenAI returned empty content." }, 502);
+        return jsonResponse(
+          { error: AI_INVALID_RESPONSE_MESSAGE, code: "ai_invalid_response" },
+          502,
+        );
       }
 
       let parsed;
@@ -359,14 +364,12 @@ Security:
         parsed = JSON.parse(content);
       } catch {
         return jsonResponse(
-          { error: "Could not parse OpenAI JSON response.", content },
+          { error: AI_INVALID_RESPONSE_MESSAGE, code: "ai_invalid_response" },
           502,
         );
       }
 
       const { decision, reply } = resolveAiChatResult({
-        question,
-        stats,
         parsedDecision: parsed?.decision,
         parsedReply: parsed?.reply,
       });
@@ -379,16 +382,13 @@ Security:
       );
     }
 
-    const generatedForDate =
-      typeof body?.generatedForDate === "string"
-        ? body.generatedForDate
-        : "today";
+    const generatedForDate = body?.generatedForDate;
     const summaryQuotaAccess = await enforceEdgeFunctionQuota({
       adminSupabase,
       policyKey: "ai-supplement-summary",
       userId: authenticatedUserId,
     });
-    if (!summaryQuotaAccess.ok) {
+    if (summaryQuotaAccess.ok === false) {
       return jsonResponse(
         summaryQuotaAccess.body,
         summaryQuotaAccess.status,
@@ -401,16 +401,10 @@ You are generating an AI summary for a supplements stats dashboard.
 Requirements:
 - Explain adherence, evidence-backing quality, and how tracked metrics have changed over time.
 - Keep the summary concise (3-5 sentences), practical, and non-alarmist.
+- Do not diagnose or advise changes to prescribed treatment.
 - Recommendations must be generic and must NOT mention specific supplement names.
 - Recommendation examples of acceptable style: focus on higher evidence backing, improve schedule consistency, focus on sleep support, focus on stress recovery.
 - Use only the provided JSON data. If data is sparse, say so plainly.
-`.trim();
-
-    const summaryUserPrompt = `
-Generate a daily summary for ${generatedForDate}.
-
-Dashboard stats JSON:
-${JSON.stringify(stats)}
 `.trim();
 
     const openAiResponse = await fetch(
@@ -418,6 +412,7 @@ ${JSON.stringify(stats)}
       {
         method: "POST",
         headers: buildOpenAiHeaders(openAiApiKey),
+          signal: AbortSignal.timeout(30000),
         body: JSON.stringify({
           model: openAiModel,
           temperature: 0.35,
@@ -425,10 +420,11 @@ ${JSON.stringify(stats)}
             type: "json_schema",
             json_schema: summaryResponseSchema,
           },
-          messages: [
-            { role: "system", content: summarySystemPrompt },
-            { role: "user", content: summaryUserPrompt },
-          ],
+          messages: buildSummaryMessages({
+            systemPrompt: summarySystemPrompt,
+            generatedForDate,
+            stats,
+          }),
         }),
       },
     );
@@ -438,11 +434,20 @@ ${JSON.stringify(stats)}
     }
 
     const completion = await openAiResponse.json();
+    if (completion?.choices?.[0]?.message?.refusal) {
+      return jsonResponse(buildAiSummaryResponse({
+        summary: "I couldn't provide a safe summary from these entries.",
+        recommendations: ["Review your entries with a healthcare professional if you have a medical concern."],
+      }));
+    }
     const rawContent = completion?.choices?.[0]?.message?.content;
     const content = extractCompletionContent(rawContent);
 
     if (!content) {
-      return jsonResponse({ error: "OpenAI returned empty content." }, 502);
+      return jsonResponse(
+        { error: AI_INVALID_RESPONSE_MESSAGE, code: "ai_invalid_response" },
+        502,
+      );
     }
 
     let parsed;
@@ -450,7 +455,7 @@ ${JSON.stringify(stats)}
       parsed = JSON.parse(content);
     } catch {
       return jsonResponse(
-        { error: "Could not parse OpenAI JSON response.", content },
+        { error: AI_INVALID_RESPONSE_MESSAGE, code: "ai_invalid_response" },
         502,
       );
     }
@@ -459,7 +464,7 @@ ${JSON.stringify(stats)}
       typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
     if (!summary) {
       return jsonResponse(
-        { error: "OpenAI response missing summary text." },
+        { error: AI_INVALID_RESPONSE_MESSAGE, code: "ai_invalid_response" },
         502,
       );
     }
@@ -473,12 +478,7 @@ ${JSON.stringify(stats)}
       }),
     );
   } catch (error) {
-    return jsonResponse(
-      {
-        error: "Unexpected ai-supplement failure",
-        details: error instanceof Error ? error.message : String(error),
-      },
-      500,
-    );
+    const requestId = logInternalError(console, "[ai-supplement] request failed");
+    return jsonResponse(internalErrorResponseBody({ requestId }), 500);
   }
 });

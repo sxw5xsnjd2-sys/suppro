@@ -27,13 +27,18 @@ const corsHeaders = {
 };
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-const serviceRoleKey = Deno.env.get("INTERNAL_SERVICE_ROLE_KEY") ??
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const adminSupabase = supabaseUrl && serviceRoleKey
   ? createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
   : null;
+
+// The server-side catalogue save after a provider lookup (AI enrichment is
+// off by default, so this is a short database write). Allows for a cold start
+// of persist-go-upc-product: without the saved record the app has no product
+// id to add to the Stack for this scan. Same bound as resolve-supplement-product.
+const PERSIST_TIMEOUT_MS = 3500;
 
 const handler = createScanBarcodeHandler({
   authenticate: (authHeader: string | null) =>
@@ -80,9 +85,49 @@ const handler = createScanBarcodeHandler({
     if (error) throw new Error("catalogue_lookup_failed");
     const rows = Array.isArray(data) ? data : [];
     return {
+      productId: rows.find((row) => Number(row?.ingredient_count) > 0)?.product_id ?? rows[0]?.product_id ?? null,
       found: rows.length > 0,
       hasIngredients: rows.some((row) => Number(row?.ingredient_count) > 0),
     };
+  },
+  // The server saves what it fetched itself, through persist-go-upc-product
+  // as an internal caller (the member's quota still applies). Bounded so a
+  // slow save never holds up the scan.
+  persistProviderProduct: async ({ userId, provider, product, barcode, barcodeType }) => {
+    if (!supabaseUrl || !serviceRoleKey) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PERSIST_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${supabaseUrl}/functions/v1/persist-go-upc-product`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${serviceRoleKey}`,
+          apikey: serviceRoleKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          source: provider,
+          barcode,
+          barcodeType,
+          productName: product?.productName,
+          brand: product?.brand,
+          servingSizeText: product?.servingSizeText,
+          ingredientsText: product?.ingredientsText,
+          imageUrl: product?.imageUrl,
+          imageSourceUrl: product?.imageSourceUrl,
+          imageProvider: product?.imageProvider,
+          onBehalfOfUserId: userId,
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const saved = await response.json();
+      return saved && typeof saved === "object" && saved.productId ? saved : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   },
   lookupProviders: ({ barcode, barcodeType, purpose }) =>
     resolveBarcodeFromProviders({
@@ -98,7 +143,7 @@ const handler = createScanBarcodeHandler({
 Deno.serve((req) => {
   if (!adminSupabase && req.method !== "OPTIONS") {
     return new Response(
-      JSON.stringify({ error: "Missing Supabase service configuration." }),
+      JSON.stringify({ error: "Barcode scanning is temporarily unavailable." }),
       {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },

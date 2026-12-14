@@ -1,3 +1,6 @@
+import { canonicalizeBarcodeType, sameBarcode } from "./barcode-identity.js"
+export { canonicalizeBarcodeType, sameBarcode, catalogueBarcodeCandidates as buildBarcodeLookupCandidates } from "./barcode-identity.js"
+
 // Server-side barcode lookups against external product-data providers.
 // Pure module (fetch is injected) so it runs under Node tests and Deno.
 //
@@ -88,24 +91,12 @@ function httpsUrlOrNull(value) {
 /* ----------------------------------------
    Barcode normalisation (same rules as the app)
 ----------------------------------------- */
-export function canonicalizeBarcodeType(barcodeType) {
-  const lowered = trimString(barcodeType).toLowerCase()
-  if (!lowered) return ""
-  if (lowered.includes("ean13") || lowered.includes("ean-13")) return "ean13"
-  if (lowered.includes("ean8") || lowered.includes("ean-8")) return "ean8"
-  if (/upc[-_]?a/.test(lowered)) return "upc_a"
-  if (/upc[-_]?e/.test(lowered)) return "upc_e"
-  if (/code[-_]?128/.test(lowered)) return "code128"
-  if (/code[-_]?39/.test(lowered)) return "code39"
-  if (/code[-_]?93/.test(lowered)) return "code93"
-  return lowered
-}
-
 export function normalizeBarcode(barcode, barcodeType) {
   const rawBarcode = trimString(barcode)
   const normalizedType = canonicalizeBarcodeType(barcodeType)
   if (RETAIL_BARCODE_TYPES.includes(normalizedType)) {
-    const cleaned = rawBarcode.replace(/\D/g, "")
+    if (!/^[0-9 -]+$/.test(rawBarcode)) return ""
+    const cleaned = rawBarcode.replace(/[ -]/g, "")
     // Some scanners report UPC-A codes as ean13 but strip the leading 0.
     if (normalizedType === "ean13" && /^\d{12}$/.test(cleaned)) {
       return `0${cleaned}`
@@ -127,21 +118,6 @@ export function isValidBarcode(barcode, barcodeType) {
 
 export function isRetailBarcodeType(barcodeType) {
   return RETAIL_BARCODE_TYPES.includes(canonicalizeBarcodeType(barcodeType))
-}
-
-// The leading-zero variants the catalogue lookup also tries.
-export function buildBarcodeLookupCandidates(barcode) {
-  const normalized = trimString(barcode)
-  const candidates = [normalized]
-  if (/^\d{12}$/.test(normalized)) candidates.push(`0${normalized}`)
-  else if (/^0\d{12}$/.test(normalized)) candidates.push(normalized.slice(1))
-  return Array.from(new Set(candidates.filter(Boolean)))
-}
-
-function sameBarcode(left, right) {
-  const a = trimString(left).replace(/^0+/, "")
-  const b = trimString(right).replace(/^0+/, "")
-  return Boolean(a) && a === b
 }
 
 /* ----------------------------------------
@@ -386,7 +362,7 @@ export async function lookupHealthcareApi({ barcode, config, fetchImpl, now = ()
 /* ----------------------------------------
    Go-UPC
 ----------------------------------------- */
-export async function lookupGoUpc({ barcode, config, fetchImpl, now = () => new Date() }) {
+export async function lookupGoUpc({ barcode, barcodeType = "", config, fetchImpl, now = () => new Date() }) {
   const provider = BARCODE_PROVIDERS.GO_UPC
   if (!config?.apiKey) return { status: "skipped", provider }
 
@@ -401,7 +377,7 @@ export async function lookupGoUpc({ barcode, config, fetchImpl, now = () => new 
 
   const payload = await readJson(response)
   const product = isPlainObject(payload?.product) ? payload.product : null
-  if (!product) return { status: "not_found", provider }
+  if (!product || (payload.code != null && !sameBarcode(String(payload.code), barcode, barcodeType))) return { status: "not_found", provider }
   const brand = trimString(product.brand)
   const productName = trimString(product.name) || brand
   if (!productName) return { status: "not_found", provider }
@@ -435,7 +411,7 @@ function firstNonEmptyString(candidates) {
   return ""
 }
 
-export async function lookupEanSearch({ barcode, config, fetchImpl, now = () => new Date() }) {
+export async function lookupEanSearch({ barcode, barcodeType = "", config, fetchImpl, now = () => new Date() }) {
   const provider = BARCODE_PROVIDERS.EAN_SEARCH
   if (!config?.token) return { status: "skipped", provider }
 
@@ -457,7 +433,7 @@ export async function lookupEanSearch({ barcode, config, fetchImpl, now = () => 
     ? payload.find((item) => isPlainObject(item) && !item.error) ?? null
     : null
   const productName = trimString(product?.name)
-  if (!productName) return { status: "not_found", provider }
+  if (!productName || (product.ean != null && !sameBarcode(String(product.ean), barcode, barcodeType))) return { status: "not_found", provider }
 
   return {
     status: "found",
@@ -483,7 +459,7 @@ export async function lookupEanSearch({ barcode, config, fetchImpl, now = () => 
 /* ----------------------------------------
    Open Food Facts
 ----------------------------------------- */
-export async function lookupOpenFoodFacts({ barcode, fetchImpl, now = () => new Date() }) {
+export async function lookupOpenFoodFacts({ barcode, barcodeType = "", fetchImpl, now = () => new Date() }) {
   const provider = BARCODE_PROVIDERS.OPEN_FOOD_FACTS
   const url = new URL(`${OPEN_FOOD_FACTS_BASE_URL}/${encodeURIComponent(barcode)}.json`)
   url.searchParams.set("fields", OPEN_FOOD_FACTS_FIELDS.join(","))
@@ -500,6 +476,10 @@ export async function lookupOpenFoodFacts({ barcode, fetchImpl, now = () => new 
     return { status: "not_found", provider }
   }
   const product = payload.product
+  const reportedCodes = [product.code, payload.code].filter((value) => value != null)
+  if (!reportedCodes.length || reportedCodes.some((code) => !sameBarcode(String(code), barcode, barcodeType))) {
+    return { status: "not_found", provider }
+  }
   const productName = trimString(product.product_name) || trimString(product.product_name_en)
   if (!productName) return { status: "not_found", provider }
 
@@ -562,7 +542,7 @@ export async function resolveBarcodeFromProviders({
     const adapter = ADAPTERS[name]
     let outcome
     try {
-      outcome = await adapter({ barcode, fetchImpl }, config)
+      outcome = await adapter({ barcode, barcodeType, fetchImpl }, config)
     } catch {
       outcome = unavailable(name, `${name}_failed`)
     }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { catalogueBarcodeCandidates } from "../../supabase/functions/_shared/barcode-identity.js";
 
 function loadDoseNormalizationModule() {
   const source = readFileSync(
@@ -52,6 +53,7 @@ function loadMasterLookup(masterRows) {
     "isValidBarcode",
     "normalizeBarcode",
     "normalizeIngredientDose",
+    "catalogueBarcodeCandidates",
     `${transformed}\nreturn { fetchSupplementProductsMasterScanProduct };`,
   );
   const module = factory(
@@ -60,6 +62,7 @@ function loadMasterLookup(masterRows) {
     (barcode) => /^\d{12,13}$/u.test(barcode),
     (barcode) => String(barcode).trim().replace(/[\s-]/gu, ""),
     loadDoseNormalizationModule().normalizeIngredientDose,
+    catalogueBarcodeCandidates,
   );
 
   return {
@@ -99,6 +102,7 @@ test("UPC-A resolves a master row stored as its leading-zero EAN-13 variant", as
   assert.deepEqual(lookup.getBarcodeCandidates(), [
     "851387008437",
     "0851387008437",
+    "00851387008437",
   ]);
   assert.deepEqual(lookup.calls, ["supplement_products_master"]);
   assert.equal(product.productId, "product-ean13");
@@ -135,6 +139,7 @@ test("EAN-13 with a leading zero resolves a master row stored as UPC-A", async (
   assert.deepEqual(lookup.getBarcodeCandidates(), [
     "0851387008437",
     "851387008437",
+    "00851387008437",
   ]);
   assert.deepEqual(lookup.calls, ["supplement_products_master"]);
   assert.equal(product.productId, "product-upca");

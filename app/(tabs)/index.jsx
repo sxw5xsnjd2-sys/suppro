@@ -1020,7 +1020,7 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
 
       try {
         if (!SUPABASE_URL) {
-          throw new Error("Missing EXPO_PUBLIC_SUPABASE_URL");
+          throw new Error("Live AI summary is currently unavailable.");
         }
 
         const { data: sessionData, error: sessionError } =
@@ -1032,7 +1032,7 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
         const accessToken = getNonAnonymousAccessToken(
           sessionData?.session ?? null
         );
-        if (!accessToken) {
+        if (!accessToken || cancelled || sessionData?.session?.user?.id !== accountId) {
           if (!cancelled) {
             setAiSummaryLoading(false);
           }
@@ -1074,6 +1074,7 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
         }
 
         const data = await response.json();
+        if (cancelled || useAccountAccessStore.getState().accountId !== accountId) return;
         const normalized = normalizeAiSummaryPayload(data);
         const record = {
           accountId,
@@ -1101,7 +1102,7 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
         if (cancelled) {
           return;
         }
-        console.error("Failed to generate AI home summary", error);
+
         const fallbackRecord = {
           accountId,
           generatedForDate: today,

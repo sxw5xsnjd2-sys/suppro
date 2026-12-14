@@ -108,3 +108,24 @@ test("quota cooldown falls back to the policy short window when retry-after is a
     }
   )
 })
+
+test("catalogue-save quotas: per member, a configurable global bucket, and AI enrichment limits", () => {
+  const { getEdgeFunctionQuotaPolicy } = loadEdgeFunctionQuotaPolicyModule()
+  const own = getEdgeFunctionQuotaPolicy("persist-product")
+  assert.equal(own.functionName, "persist-go-upc-product")
+  assert.equal(own.shortWindowSeconds, 600)
+  assert.equal(own.shortWindowLimit, 20)
+  assert.equal(own.dailyLimit, 80)
+  const global = getEdgeFunctionQuotaPolicy("persist-product-global")
+  assert.equal(global.dailyLimit, 500)
+  const ai = getEdgeFunctionQuotaPolicy("persist-ai-enrichment")
+  assert.equal(ai.shortWindowLimit, 5)
+  assert.equal(ai.dailyLimit, 20)
+  assert.equal(getEdgeFunctionQuotaPolicy("persist-ai-enrichment-global").dailyLimit, 100)
+})
+
+test("enforceEdgeFunctionQuota accepts only a positive whole-number daily override and fails closed", () => {
+  const source = readFileSync(new URL("../../supabase/functions/_shared/quota.ts", import.meta.url), "utf8")
+  assert.match(source, /Number\.isInteger\(dailyLimitOverride\) && \(dailyLimitOverride as number\) > 0/u)
+  assert.match(source, /if \(error\) \{[\s\S]*?ok: false,\s*status: 500/u)
+})

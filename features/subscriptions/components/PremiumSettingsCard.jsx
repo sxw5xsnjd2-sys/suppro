@@ -8,14 +8,9 @@ import {
   formatAllowanceResetDate,
   formatScanAllowanceLabel,
 } from "@/features/subscriptions/featureAccess";
+import { PREMIUM_BENEFITS } from "@/features/subscriptions/premiumBenefits";
 import { appTheme, spacing, typography } from "@/theme";
 
-const PREMIUM_BENEFITS = [
-  "Unlimited barcode and photo scans",
-  "Detailed research evidence and references",
-  "Supplement, product and benefit rankings",
-  "Unlimited views of other members' Stacks",
-];
 
 const MONTH_NAMES = [
   "January",
@@ -142,7 +137,7 @@ export function PremiumSettingsCard() {
   const restoreButton = (
     <AppButton
       label={busy === "restore" ? "Restoring…" : "Restore purchases"}
-      variant="accent"
+      variant="overlay"
       disabled={Boolean(busy)}
       onPress={handleRestore}
       style={styles.button}
@@ -151,7 +146,7 @@ export function PremiumSettingsCard() {
 
   if (subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.CHECKING) {
     return (
-      <PrimaryCard style={styles.card}>
+      <PrimaryCard variant="accent" style={styles.card}>
         <Text style={styles.title}>SUPPRO Premium</Text>
         <View style={styles.loadingRow}>
           <ActivityIndicator color={appTheme.colors.textStrong} />
@@ -163,7 +158,7 @@ export function PremiumSettingsCard() {
 
   if (subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.PREMIUM) {
     return (
-      <PrimaryCard style={styles.card}>
+      <PrimaryCard variant="accent" style={styles.card}>
         <View style={styles.titleRow}>
           <Text style={styles.title}>SUPPRO Premium</Text>
           <StatusPill tone="success" label="Active" />
@@ -183,7 +178,7 @@ export function PremiumSettingsCard() {
 
   if (subscriptionStatusView === SUBSCRIPTION_STATUS_VIEWS.UNAVAILABLE) {
     return (
-      <PrimaryCard style={styles.card}>
+      <PrimaryCard variant="accent" style={styles.card}>
         <Text style={styles.title}>SUPPRO Premium</Text>
         <Text style={styles.body}>
           We couldn&apos;t check your subscription right now. If you already
@@ -206,7 +201,7 @@ export function PremiumSettingsCard() {
   const priceLine = getOfferPriceLine(yearlyPackage);
 
   return (
-    <PrimaryCard style={styles.card}>
+    <PrimaryCard variant="accent" style={styles.card}>
       <View style={styles.titleRow}>
         <Text style={styles.title}>SUPPRO Premium</Text>
         <StatusPill tone="neutral" label="Free plan" />
@@ -214,7 +209,7 @@ export function PremiumSettingsCard() {
       <View style={styles.benefits}>
         {PREMIUM_BENEFITS.map((benefit) => (
           <View key={benefit} style={styles.benefitRow}>
-            <Ionicons name="checkmark-circle" size={16} color={appTheme.colors.textStrong} />
+            <Ionicons name="checkmark-circle" size={16} color={appTheme.colors.accentInk} />
             <Text style={styles.benefitText}>{benefit}</Text>
           </View>
         ))}

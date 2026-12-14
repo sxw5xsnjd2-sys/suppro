@@ -26,7 +26,7 @@ const REVIEW_TYPES = {
   aliasUnresolved: "alias_unresolved",
 };
 
-const RESEARCH_FUNCTION = "research-pending-supplements";
+
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const serviceRoleKey = normalizeSecretToken(
@@ -378,48 +378,6 @@ async function fetchActiveIngredientRows(productIds: string[]) {
   return data ?? [];
 }
 
-function scheduleBackgroundTask(promise: Promise<unknown>) {
-  if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {
-    EdgeRuntime.waitUntil(promise);
-    return;
-  }
-
-  promise.catch((error) => {
-    console.error("Background task failed", error);
-  });
-}
-
-function queueSupplementResearch(normalizedNames: string[]) {
-  if (!supabaseUrl || !supabaseServiceRoleKey || !normalizedNames.length) {
-    return;
-  }
-
-  const uniqueNames = Array.from(new Set(normalizedNames.filter(Boolean)));
-  if (!uniqueNames.length) {
-    return;
-  }
-
-  scheduleBackgroundTask(
-    fetch(`${supabaseUrl}/functions/v1/${RESEARCH_FUNCTION}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${supabaseServiceRoleKey}`,
-      },
-      body: JSON.stringify({
-        normalizedNames: uniqueNames,
-        limit: Math.min(uniqueNames.length, 5),
-      }),
-    }).then(async (response) => {
-      if (!response.ok) {
-        throw new Error(
-          `Supplement research failed: ${response.status} ${await response.text()}`
-        );
-      }
-    })
-  );
-}
-
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -432,7 +390,7 @@ Deno.serve(async (req) => {
   try {
     if (!adminSupabase || !supabaseServiceRoleKey) {
       return jsonResponse(
-        { error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY secret." },
+        { error: "Catalogue review is temporarily unavailable." },
         500
       );
     }
@@ -625,23 +583,18 @@ Deno.serve(async (req) => {
         );
       }
 
-      queueSupplementResearch(
-        upserts
-          .map((row) => trimString(row.normalized_name))
-          .filter(Boolean)
-      );
+      // Scans only queue candidates for review. Paid catalogue research is an
+      // explicit operator job, with its own research-pending-supplements entry point.
+
     }
 
     return jsonResponse({
       processedNames: normalizedNames.length,
       upsertedRows: upserts.length,
     });
-  } catch (error) {
+  } catch {
     return jsonResponse(
-      {
-        error: "Unexpected process-photo-rescue-reviews failure",
-        details: error instanceof Error ? error.message : String(error),
-      },
+      { error: "Catalogue review is temporarily unavailable." },
       500
     );
   }

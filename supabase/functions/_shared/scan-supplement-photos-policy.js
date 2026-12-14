@@ -93,7 +93,8 @@ function normalizeBarcode(value, barcodeType) {
   const normalizedType = canonicalizeBarcodeType(barcodeType)
 
   if (RETAIL_BARCODE_TYPES.has(normalizedType)) {
-    const cleaned = rawBarcode.replace(/\D/g, "")
+    if (!/^[0-9 -]+$/.test(rawBarcode)) return ""
+    const cleaned = rawBarcode.replace(/[ -]/g, "")
 
     if (normalizedType === "ean13" && /^\d{12}$/.test(cleaned)) {
       return `0${cleaned}`

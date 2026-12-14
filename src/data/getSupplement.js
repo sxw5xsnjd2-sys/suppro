@@ -623,6 +623,8 @@ async function getSupplementProductById(
       scanRequestId,
       includeEvidence,
     });
+  // Add to Stack needs these rows; the listing fallback below is display-only.
+  const hasLinkedIngredientRows = linkedIngredients.length > 0;
   if (
     activeIngredients.length === 0 &&
     linkedIngredients.length === 0 &&
@@ -665,6 +667,7 @@ async function getSupplementProductById(
     }),
     productId: String(data.product_id),
     product_id: String(data.product_id),
+    hasLinkedIngredientRows,
     display_name: displayName,
     active_ingredients_json: Array.isArray(data?.active_ingredients_json)
       ? data.active_ingredients_json

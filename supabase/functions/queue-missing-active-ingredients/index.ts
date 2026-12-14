@@ -4,7 +4,7 @@ import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
 import {
   authenticateSupabaseUser,
 } from "../_shared/revenuecat.ts";
-import { validateQueueMissingActiveIngredientsRequest } from "../_shared/queue-missing-active-ingredients-policy.js";
+import { selectCatalogueReviewIngredients, validateQueueMissingActiveIngredientsRequest } from "../_shared/queue-missing-active-ingredients-policy.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -65,10 +65,9 @@ function occurrenceKey(normalizedName: string, productId: string) {
   return `${normalizedName}|${productId}`;
 }
 
-function logQueueOperationFailure(stage: string, error: unknown) {
+function logQueueOperationFailure(stage: string, _error: unknown) {
   console.error("[queue-missing-active-ingredients] failed", {
     stage,
-    message: error instanceof Error ? error.message : String(error),
   });
 }
 
@@ -91,21 +90,9 @@ async function refreshReviewCandidates(normalizedNames: string[]) {
     body: JSON.stringify({ normalizedNames: uniqueNames }),
   });
 
-  const responseText = await response.text();
-  let responseBody: unknown = null;
-  if (responseText) {
-    try {
-      responseBody = JSON.parse(responseText);
-    } catch {
-      responseBody = responseText;
-    }
-  }
-
-  if (!response.ok) {
-    throw new Error(`Review refresh failed with status ${response.status}`);
-  }
-
-  return responseBody;
+  if (!response.ok) throw new Error("Review refresh unavailable.");
+  const result = await response.json();
+  return { processedNames: Number(result?.processedNames) || 0, upsertedRows: Number(result?.upsertedRows) || 0 };
 }
 
 Deno.serve(async (req) => {
@@ -114,7 +101,7 @@ Deno.serve(async (req) => {
 
   try {
     if (!adminSupabase || !supabaseServiceRoleKey) {
-      return jsonResponse({ error: "Missing Supabase service configuration." }, 500);
+      return jsonResponse({ error: "Catalogue review is temporarily unavailable." }, 500);
     }
 
     const authHeader = req.headers.get("Authorization");
@@ -150,11 +137,11 @@ Deno.serve(async (req) => {
         payloadValidation.status
       );
     }
-    const { productId, ingredients } = payloadValidation.value;
+    const { productId, ingredients: requested } = payloadValidation.value;
 
     const { data: masterRow, error: masterError } = await adminSupabase
       .from(TABLES.supplementMaster)
-      .select("product_id")
+      .select("product_id, active_ingredients_json")
       .eq("product_id", productId)
       .maybeSingle();
 
@@ -169,6 +156,8 @@ Deno.serve(async (req) => {
       );
     }
 
+    const ingredients = selectCatalogueReviewIngredients(requested, masterRow.active_ingredients_json);
+    if (!ingredients.length) return jsonResponse({ queued: 0, normalizedNames: [] });
     const now = new Date().toISOString();
     const normalizedNames = ingredients.map((row) => row.normalized_name);
     const { data: existingOccurrenceRows, error: existingOccurrencesError } =

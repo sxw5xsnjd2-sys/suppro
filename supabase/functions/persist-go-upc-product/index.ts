@@ -1,6 +1,17 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { catalogueBarcode } from "../_shared/barcode-identity.js";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { enqueueProductScoreRefresh } from "../_shared/product-score-refresh.ts";
+import { canonicalizeBarcodeType, isValidBarcode, normalizeBarcode as normalizeBarcodeValue, lookupOpenFoodFacts } from "../_shared/barcode-providers.js";
+import {
+  createAiEnrichmentGate,
+  createPersistRequestAuthorizer,
+  fetchDsldLabel,
+  readPersistSecurityConfig,
+} from "../_shared/persist-product-policy.js";
+import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
+import { authenticateSupabaseUser } from "../_shared/revenuecat.ts";
+import { internalErrorResponseBody, logInternalError } from "../_shared/safe-error-response.js";
 import {
   createLatencyTrace,
   instrumentEdgeRequest,
@@ -15,22 +26,48 @@ const corsHeaders = {
   "Access-Control-Expose-Headers": "x-trace-id, x-edge-duration-ms, server-timing",
 };
 
-const TABLES = {
-  products: "off_products",
-  supplementProducts: "supplement_products_master",
-};
-
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
 const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const openAiApiKey = Deno.env.get("OPENAI_API_KEY");
 const OPENAI_MODEL = "gpt-4.1-mini";
 const OPENAI_ENRICHMENT_TIMEOUT_MS = 10_000;
 const OPENAI_ENRICHMENT_MAX_OUTPUT_TOKENS = 600;
-const OPENAI_WEB_SEARCH_TOOL_TYPES = ["web_search", "web_search_preview"];
+
 
 const adminSupabase = supabaseUrl && supabaseServiceRoleKey
   ? createClient(supabaseUrl, supabaseServiceRoleKey)
   : null;
+
+// Who may save, and what (see _shared/persist-product-policy.js). Members'
+// product data is re-fetched from a free source or not saved at all.
+const persistSecurityConfig = readPersistSecurityConfig((name: string) =>
+  Deno.env.get(name)
+);
+const enforceQuota = (args: {
+  policyKey: string;
+  userId: string;
+  dailyLimitOverride?: number;
+}) => enforceEdgeFunctionQuota({ adminSupabase, ...args });
+const authorizePersistRequest = createPersistRequestAuthorizer({
+  authenticateUser: (authHeader: string) =>
+    authenticateSupabaseUser({ adminSupabase, authHeader }),
+  enforceQuota,
+  fetchDsldLabel: (labelId: string) =>
+    fetchDsldLabel({ labelId, fetchImpl: fetch }),
+  lookupOpenFoodFacts: (barcode: string, barcodeType: string) =>
+    lookupOpenFoodFacts({ barcode, barcodeType, fetchImpl: fetch }),
+  config: persistSecurityConfig,
+  serviceRoleKey: supabaseServiceRoleKey ?? "",
+  internalServiceRoleKey: Deno.env.get("INTERNAL_SERVICE_ROLE_KEY") ?? "",
+});
+const allowAiEnrichment = createAiEnrichmentGate({
+  config: persistSecurityConfig,
+  enforceQuota,
+  claimProduct: async (barcode: string) => {
+    const { data, error } = await adminSupabase!.rpc("claim_scan_ingredient_research", { p_barcode: barcode });
+    return !error && data === true;
+  },
+});
 
 function jsonResponse(
   data: unknown,
@@ -333,24 +370,6 @@ function sanitizeDsldActiveIngredients(value: unknown) {
   return ingredients.slice(0, 120);
 }
 
-function getVerificationStatusRank(value: unknown) {
-  switch (trimString(value)) {
-    case "open_food_facts_unverified":
-    case "ean_search_unverified":
-    case "go_upc_unverified":
-    case "healthcare_api_unverified":
-      return 10;
-    case "dsld_verified":
-      return 80;
-    case "photo_verified":
-      return 90;
-    case "verified":
-      return 100;
-    default:
-      return 0;
-  }
-}
-
 function getProvisionalBaseSource(source: string) {
   if (source === "ean_search" || source === "ean_search_plus_openai") {
     return "ean_search";
@@ -367,20 +386,6 @@ function getProvisionalBaseSource(source: string) {
   return "go_upc";
 }
 
-function getProvisionalVerificationStatus(source: string) {
-  const baseSource = getProvisionalBaseSource(source);
-  if (baseSource === "ean_search") {
-    return "ean_search_unverified";
-  }
-  if (baseSource === "open_food_facts") {
-    return "open_food_facts_unverified";
-  }
-  if (baseSource === "healthcare_api") {
-    return "healthcare_api_unverified";
-  }
-  return "go_upc_unverified";
-}
-
 function isProvisionalVerificationStatus(value: unknown) {
   const status = trimString(value);
   return (
@@ -391,232 +396,8 @@ function isProvisionalVerificationStatus(value: unknown) {
   );
 }
 
-const RETAIL_BARCODE_TYPES = new Set(["ean13", "ean8", "upc_a", "upc_e"]);
-const ALPHANUMERIC_BARCODE_TYPES = new Set(["code128", "code39", "code93"]);
-const SAFE_ALPHANUMERIC_BARCODE_PATTERN = /^[A-Za-z0-9._-]{4,40}$/;
-
-function canonicalizeBarcodeType(value: unknown): string {
-  const rawType = trimString(value).toLowerCase();
-  if (!rawType) {
-    return "";
-  }
-
-  if (rawType.includes("ean13") || rawType.includes("ean-13")) {
-    return "ean13";
-  }
-  if (rawType.includes("ean8") || rawType.includes("ean-8")) {
-    return "ean8";
-  }
-  if (
-    rawType.includes("upca") ||
-    rawType.includes("upc-a") ||
-    rawType.includes("upc_a")
-  ) {
-    return "upc_a";
-  }
-  if (
-    rawType.includes("upce") ||
-    rawType.includes("upc-e") ||
-    rawType.includes("upc_e")
-  ) {
-    return "upc_e";
-  }
-  if (
-    rawType.includes("code128") ||
-    rawType.includes("code-128") ||
-    rawType.includes("code_128")
-  ) {
-    return "code128";
-  }
-  if (
-    rawType.includes("code39") ||
-    rawType.includes("code-39") ||
-    rawType.includes("code_39")
-  ) {
-    return "code39";
-  }
-  if (
-    rawType.includes("code93") ||
-    rawType.includes("code-93") ||
-    rawType.includes("code_93")
-  ) {
-    return "code93";
-  }
-
-  return rawType;
-}
-
-function normalizeBarcodeValue(value: unknown, barcodeType: unknown): string {
-  const rawBarcode = trimString(value);
-  const normalizedType = canonicalizeBarcodeType(barcodeType);
-
-  if (RETAIL_BARCODE_TYPES.has(normalizedType)) {
-    const cleaned = rawBarcode.replace(/\D/g, "");
-    if (normalizedType === "ean13" && /^\d{12}$/.test(cleaned)) {
-      return `0${cleaned}`;
-    }
-    return cleaned;
-  }
-
-  if (ALPHANUMERIC_BARCODE_TYPES.has(normalizedType)) {
-    return rawBarcode;
-  }
-
-  return rawBarcode;
-}
-
-function isValidBarcode(value: string, barcodeType: unknown): boolean {
-  const normalizedType = canonicalizeBarcodeType(barcodeType);
-
-  if (normalizedType === "ean13") {
-    return /^\d{13}$/.test(value);
-  }
-  if (normalizedType === "ean8") {
-    return /^\d{8}$/.test(value);
-  }
-  if (normalizedType === "upc_a") {
-    return /^\d{12}$/.test(value);
-  }
-  if (normalizedType === "upc_e") {
-    return /^\d{6,8}$/.test(value);
-  }
-  if (ALPHANUMERIC_BARCODE_TYPES.has(normalizedType)) {
-    return SAFE_ALPHANUMERIC_BARCODE_PATTERN.test(value);
-  }
-
-  return SAFE_ALPHANUMERIC_BARCODE_PATTERN.test(value);
-}
-
-function buildBarcodeLookupCandidates(barcode: string, barcodeType: string) {
-  const normalizedBarcode = normalizeBarcodeValue(barcode, barcodeType);
-  const candidates = [normalizedBarcode];
-
-  if (/^\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(`0${normalizedBarcode}`);
-  } else if (/^0\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(normalizedBarcode.slice(1));
-  }
-
-  return Array.from(new Set(candidates.filter(Boolean)));
-}
-
 function getBodyByteLength(value: string) {
   return new TextEncoder().encode(value).length;
-}
-
-function hasCanonicalIngredients(value: unknown) {
-  return Array.isArray(value) && value.length > 0;
-}
-
-async function fetchOffProductByBarcode(barcode: string, barcodeType: string) {
-  const barcodeCandidates = buildBarcodeLookupCandidates(barcode, barcodeType);
-  const { data, error } = await adminSupabase!
-    .from(TABLES.products)
-    .select("id, barcode, name, ingredients")
-    .in("barcode", barcodeCandidates);
-
-  if (error) {
-    throw new Error(`[supabase:${TABLES.products}] ${error.message}`);
-  }
-
-  return barcodeCandidates
-    .map((candidate) =>
-      (data ?? []).find((row) => trimString(row?.barcode) === candidate)
-    )
-    .find(Boolean);
-}
-
-async function resolveOrCreateProduct({
-  barcode,
-  barcodeType,
-  productName,
-  ingredientsText,
-}: {
-  barcode: string;
-  barcodeType: string;
-  productName: string;
-  ingredientsText: string;
-}) {
-  const existingProduct = await fetchOffProductByBarcode(barcode, barcodeType);
-  if (existingProduct?.id) {
-    if (ingredientsText && !trimString(existingProduct.ingredients)) {
-      const { error } = await adminSupabase!
-        .from(TABLES.products)
-        .update({ ingredients: ingredientsText })
-        .eq("id", existingProduct.id);
-
-      if (error) {
-        throw new Error(`[supabase:${TABLES.products}] ${error.message}`);
-      }
-
-      return {
-        productId: trimString(existingProduct.id),
-        createdProduct: false,
-        product: {
-          ...existingProduct,
-          ingredients: ingredientsText,
-        },
-      };
-    }
-
-    return {
-      productId: trimString(existingProduct.id),
-      createdProduct: false,
-      product: existingProduct,
-    };
-  }
-
-  const nextProduct = {
-    id: crypto.randomUUID(),
-    barcode: normalizeBarcodeValue(barcode, barcodeType),
-    name: productName,
-    ingredients: ingredientsText,
-  };
-
-  const { error } = await adminSupabase!
-    .from(TABLES.products)
-    .insert(nextProduct);
-
-  if (error) {
-    const winner = await fetchOffProductByBarcode(barcode, barcodeType);
-    if (winner?.id) {
-      if (ingredientsText && !trimString(winner.ingredients)) {
-        const { error: updateWinnerError } = await adminSupabase!
-          .from(TABLES.products)
-          .update({ ingredients: ingredientsText })
-          .eq("id", winner.id);
-
-        if (updateWinnerError) {
-          throw new Error(
-            `[supabase:${TABLES.products}] ${updateWinnerError.message}`,
-          );
-        }
-
-        return {
-          productId: trimString(winner.id),
-          createdProduct: false,
-          product: {
-            ...winner,
-            ingredients: ingredientsText,
-          },
-        };
-      }
-
-      return {
-        productId: trimString(winner.id),
-        createdProduct: false,
-        product: winner,
-      };
-    }
-
-    throw new Error(`[supabase:${TABLES.products}] ${error.message}`);
-  }
-
-  return {
-    productId: nextProduct.id,
-    createdProduct: true,
-    product: nextProduct,
-  };
 }
 
 async function enrichIngredientsWithOpenAI({
@@ -661,9 +442,10 @@ async function enrichIngredientsWithOpenAI({
     ],
   };
 
-  for (const toolType of OPENAI_WEB_SEARCH_TOOL_TYPES) {
+  {
+    const toolType = "web_search";
     const finishResearch = telemetry?.start("openai_ingredient_research", {
-      attempt: OPENAI_WEB_SEARCH_TOOL_TYPES.indexOf(toolType) + 1,
+      attempt: 1,
       provider: "openai",
       timeoutMs: OPENAI_ENRICHMENT_TIMEOUT_MS,
     });
@@ -688,29 +470,18 @@ async function enrichIngredientsWithOpenAI({
       });
 
       if (!response.ok) {
-        const body = await response.text();
-        const shouldTryPreview = toolType === "web_search" &&
-          response.status === 400;
-
-        console.error("[go-upc-persist] OpenAI enrichment failed", {
-          status: response.status,
-          toolType,
-          body,
-        });
-        finishResearch?.({
-          httpStatus: response.status,
-          success: false,
-        });
-
-        if (shouldTryPreview) {
-          continue;
-        }
-
+        console.error("[go-upc-persist] ingredient research failed", { status: response.status });
+        finishResearch?.({ httpStatus: response.status, success: false });
         return "";
       }
 
       const data = await response.json();
-      const text = trimString(data?.output_text);
+      const output = Array.isArray(data?.output) ? data.output : [];
+      const text = trimString(data?.output_text) || output
+        .filter((item: { type: string }) => item?.type === "message")
+        .flatMap((item: { content?: { type: string; text?: string }[] }) => item.content ?? [])
+        .filter((part: { type: string }) => part?.type === "output_text")
+        .map((part: { text?: string }) => trimString(part.text)).join("\n");
 
       if (!text || text.length < 5) {
         finishResearch?.({ found: false, success: true });
@@ -721,11 +492,7 @@ async function enrichIngredientsWithOpenAI({
       return text.slice(0, 4000);
     } catch (error) {
       finishResearch?.({ success: false, error });
-      console.error("[go-upc-persist] OpenAI enrichment failed", {
-        toolType,
-        message: error instanceof Error ? error.message : String(error),
-      });
-
+      logInternalError(console, "[go-upc-persist] ingredient research unavailable");
       return "";
     } finally {
       clearTimeout(timeoutId);
@@ -740,14 +507,16 @@ Deno.serve(async (request) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
+  if (request.method !== "POST") return jsonResponse({ error: "Method not allowed." }, 405);
   return instrumentEdgeRequest(
     request,
     { flow: "product_persistence", action: "persist_external_product" },
     async (telemetry) => {
   if (!adminSupabase) {
+    logInternalError(console, "[go-upc-persist] missing service configuration");
     return jsonResponse(
-      { error: "Missing Supabase service role configuration." },
-      500,
+      internalErrorResponseBody({ code: "service_unavailable" }),
+      503,
     );
   }
 
@@ -784,6 +553,28 @@ Deno.serve(async (request) => {
       400,
     );
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse(
+      { error: "Request body must be a JSON object.", code: "invalid_request_payload" },
+      400,
+    );
+  }
+
+  // Internal callers keep their trusted body; a member's body is replaced by
+  // the server's own copy of the product, or the save is declined.
+  const authorization = await authorizePersistRequest({
+    authorizationHeader: request.headers.get("Authorization") ?? "",
+    apiKeyHeader: request.headers.get("apikey") ?? "",
+    body,
+  });
+  if (!authorization.ok) {
+    return jsonResponse(
+      authorization.body,
+      authorization.status,
+      authorization.headers ?? {},
+    );
+  }
+  body = authorization.body;
 
   const barcodeType = canonicalizeBarcodeType(body?.barcodeType);
   const barcode = normalizeBarcodeValue(body?.barcode, barcodeType);
@@ -805,13 +596,11 @@ Deno.serve(async (request) => {
     : "go_upc";
   const isProvisionalSource = source !== "dsld";
   const provisionalBaseSource = getProvisionalBaseSource(source);
-  const provisionalVerificationStatus = getProvisionalVerificationStatus(
-    source,
-  );
   const productName = trimString(body?.productName);
   const brand = trimString(body?.brand);
   const servingSizeText = trimString(body?.servingSizeText);
   let ingredientsText = trimString(body?.ingredientsText);
+  const storageBarcode = catalogueBarcode(barcode, barcodeType);
   const hadRequestIngredientsText = Boolean(ingredientsText);
   const imageUrl = trimString(body?.imageUrl);
   const imageSourceUrl = trimString(body?.imageSourceUrl) || imageUrl;
@@ -849,7 +638,13 @@ Deno.serve(async (request) => {
     );
   }
 
-  if (isProvisionalSource && !ingredientsText) {
+  // Paid AI research only when switched on and within limits; otherwise the
+  // product is saved without ingredients and the app offers label photos.
+  if (
+    isProvisionalSource &&
+    !ingredientsText &&
+    (await allowAiEnrichment({ userId: authorization.userId, barcode: storageBarcode, barcodeType }))
+  ) {
     ingredientsText = await enrichIngredientsWithOpenAI({
       barcode,
       productName,
@@ -864,19 +659,6 @@ Deno.serve(async (request) => {
     source === "open_food_facts" && usedOpenAiIngredientEnrichment
       ? "open_food_facts_plus_openai"
       : source;
-
-  if (isProvisionalSource && ingredientsText) {
-    console.log(
-      "[go-upc-persist] Ingredients available for provisional product",
-      {
-        barcode,
-        productName,
-        source: hadRequestIngredientsText
-          ? "request_body"
-          : "openai_enrichment",
-      },
-    );
-  }
 
   const structuredGoUpcIngredients = isProvisionalSource
     ? sanitizeDsldActiveIngredients(
@@ -900,203 +682,51 @@ Deno.serve(async (request) => {
     provider: "supabase",
   });
   try {
-    const productResolution = await resolveOrCreateProduct({
-      barcode,
-      barcodeType,
-      productName: brand ? `${brand} ${productName}`.trim() : productName,
-      ingredientsText,
+    const { data: saved, error } = await adminSupabase.rpc("persist_scan_catalogue_product", {
+      p_barcode: storageBarcode, p_source: isProvisionalSource ? provisionalBaseSource : "dsld", p_name: productName,
+      p_data: {
+        barcodeType, fullName: brand ? `${brand} ${productName}` : productName, nameSource: sourceForName,
+        ingredientsText, servingSizeText, imageUrl, imageSourceUrl, imageProvider,
+        activeIngredients: isProvisionalSource ? provisionalActiveIngredients : dsldActiveIngredients,
+        // Link these ingredients for Add to Stack only when they are the
+        // provider's or NIH's own label data, never AI-researched text.
+        linkLabelIngredients: !usedOpenAiIngredientEnrichment && !source.includes("openai"),
+      },
     });
-
-    const { data: existingMaster, error: masterReadError } =
-      await adminSupabase!
-        .from(TABLES.supplementProducts)
-        .select(
-          "product_id, barcode, display_name, name_source, naming_confidence, serving_size_text, active_ingredients_json, ingredient_count, processed_at, image_url, image_source_url, image_provider, image_status, verification_status",
-        )
-        .eq("product_id", productResolution.productId)
-        .maybeSingle();
-
-    if (masterReadError) {
-      throw new Error(
-        `[supabase:${TABLES.supplementProducts}] ${masterReadError.message}`,
-      );
+    if (error || !saved?.master) throw new Error("catalogue_save_failed");
+    const master = saved.master;
+    if (saved.written) {
+      try {
+        await enqueueProductScoreRefresh({ adminSupabase, productId: saved.productId, reason: "external_product_canonicalized" });
+      } catch {
+        logInternalError(console, "[go-upc-persist] score refresh unavailable");
+      }
     }
-
-    const existingVerificationStatus = trimString(
-      existingMaster?.verification_status,
-    );
-    const incomingVerificationStatus = source === "dsld"
-      ? "dsld_verified"
-      : provisionalVerificationStatus;
-    const existingQualityRank = getVerificationStatusRank(
-      existingVerificationStatus,
-    );
-    const incomingQualityRank = getVerificationStatusRank(
-      incomingVerificationStatus,
-    );
-    const shouldPreserveHigherQualityExisting =
-      Boolean(existingMaster?.product_id) &&
-      existingQualityRank > incomingQualityRank;
-    const shouldPreserveCanonicalStatus =
-      hasCanonicalIngredients(existingMaster?.active_ingredients_json) &&
-      !isProvisionalVerificationStatus(existingMaster?.verification_status);
-    const existingDisplayName = trimString(existingMaster?.display_name);
-    const existingNameSource = trimString(existingMaster?.name_source);
-    const shouldPreserveExistingName = Boolean(existingDisplayName) &&
-      Boolean(existingNameSource) &&
-      existingNameSource !== "go_upc" &&
-      existingNameSource !== "go_upc_plus_openai" &&
-      existingNameSource !== "ean_search" &&
-      existingNameSource !== "ean_search_plus_openai" &&
-      existingNameSource !== "open_food_facts" &&
-      existingNameSource !== "open_food_facts_plus_openai" &&
-      existingNameSource !== "healthcare_api";
-
-    const verificationStatus = shouldPreserveHigherQualityExisting
-      ? existingVerificationStatus || "verified"
-      : source === "dsld"
-      ? "dsld_verified"
-      : shouldPreserveCanonicalStatus
-      ? existingVerificationStatus || "verified"
-      : provisionalVerificationStatus;
-    const resolvedDisplayName = shouldPreserveHigherQualityExisting ||
-        (isProvisionalSource && shouldPreserveExistingName)
-      ? existingDisplayName
-      : productName;
-    const resolvedNameSource = shouldPreserveHigherQualityExisting ||
-        (isProvisionalSource && shouldPreserveExistingName)
-      ? existingNameSource
-      : sourceForName;
-    const resolvedNamingConfidence = shouldPreserveHigherQualityExisting ||
-        (isProvisionalSource && shouldPreserveExistingName)
-      ? shouldPreserveExistingName &&
-          typeof existingMaster?.naming_confidence === "number" &&
-          Number.isFinite(existingMaster.naming_confidence)
-        ? existingMaster.naming_confidence
-        : null
-      : source === "dsld" && hasExactDsldBarcodeMatch
-      ? 1
-      : null;
-    const existingActiveIngredients = Array.isArray(
-        existingMaster?.active_ingredients_json,
-      )
-      ? existingMaster.active_ingredients_json
-      : [];
-    const resolvedActiveIngredients = shouldPreserveHigherQualityExisting ||
-        (isProvisionalSource && existingActiveIngredients.length > 0)
-      ? existingActiveIngredients
-      : source === "dsld"
-      ? dsldActiveIngredients
-      : provisionalActiveIngredients;
-    const resolvedIngredientCount = resolvedActiveIngredients.length;
-    const processedAt = new Date().toISOString();
-    const resolvedImageUrl = imageUrl ||
-      trimString(existingMaster?.image_url) || null;
-    const resolvedImageSourceUrl = imageSourceUrl ||
-      trimString(existingMaster?.image_source_url) || null;
-    const resolvedImageProvider = imageUrl
-      ? imageProvider || provisionalBaseSource
-      : trimString(existingMaster?.image_provider) || null;
-    const resolvedImageStatus = resolvedImageUrl
-      ? "found"
-      : trimString(existingMaster?.image_status) || "missing";
-    const resolvedServingSizeText = shouldPreserveHigherQualityExisting
-      ? trimString(existingMaster?.serving_size_text) || null
-      : servingSizeText || null;
-
-    const { error: masterWriteError } = await adminSupabase!
-      .from(TABLES.supplementProducts)
-      .upsert(
-        {
-          product_id: productResolution.productId,
-          barcode,
-          display_name: resolvedDisplayName,
-          name_source: resolvedNameSource,
-          naming_confidence: resolvedNamingConfidence,
-          serving_size_text: resolvedServingSizeText,
-          active_ingredients_json: resolvedActiveIngredients,
-          ingredient_count: resolvedIngredientCount,
-          processed_at: processedAt,
-          image_url: resolvedImageUrl,
-          image_source_url: resolvedImageSourceUrl,
-          image_provider: resolvedImageProvider,
-          image_status: resolvedImageStatus,
-          verification_status: verificationStatus,
-        },
-        {
-          onConflict: "product_id",
-        },
-      );
-
-    if (masterWriteError) {
-      throw new Error(
-        `[supabase:${TABLES.supplementProducts}] ${masterWriteError.message}`,
-      );
-    }
-
-    const finishScoreRefresh = telemetry.start("score_refresh_follow_up", {
-      provider: "supabase",
-    });
-    try {
-      const queuedScoreRefresh = await enqueueProductScoreRefresh({
-        adminSupabase,
-        productId: productResolution.productId,
-        reason: "external_product_canonicalized",
-      });
-      finishScoreRefresh({ success: Boolean(queuedScoreRefresh) });
-    } catch (error) {
-      finishScoreRefresh({ success: false, error });
-      throw error;
-    }
-
-    console.log("[go-upc-persist] persisted product", {
-      barcode,
-      productId: productResolution.productId,
-      source: sourceForName,
-      displayName: resolvedDisplayName,
-      nameSource: resolvedNameSource,
-      verificationStatus,
-      preservedHigherQualityExisting: shouldPreserveHigherQualityExisting,
-      createdProduct: productResolution.createdProduct,
-      hasImage: Boolean(resolvedImageUrl),
-    });
-
-    finishPersistence({
-      createdProduct: productResolution.createdProduct,
-      ingredientCount: resolvedIngredientCount,
-      success: true,
-    });
+    finishPersistence({ success: true, ingredientCount: master.ingredient_count });
     return jsonResponse({
-      productId: productResolution.productId,
-      createdProduct: productResolution.createdProduct,
-      barcode,
-      displayName: resolvedDisplayName,
-      nameSource: resolvedNameSource,
-      ingredientsText,
-      servingSizeText: resolvedServingSizeText,
-      activeIngredientsJson: resolvedActiveIngredients,
-      active_ingredients_json: resolvedActiveIngredients,
-      ingredientCount: resolvedIngredientCount,
-      ingredient_count: resolvedIngredientCount,
-      imageUrl: resolvedImageUrl,
-      imageSourceUrl: resolvedImageSourceUrl,
-      imageProvider: resolvedImageProvider,
-      imageStatus: resolvedImageStatus,
-      verificationStatus,
-      isProvisional: isProvisionalVerificationStatus(verificationStatus),
-      preservedHigherQualityExisting: shouldPreserveHigherQualityExisting,
+      productId: saved.productId, createdProduct: saved.createdProduct, barcode: master.barcode || barcode,
+      displayName: master.display_name, nameSource: master.name_source, ingredientsText: saved.ingredientsText,
+      servingSizeText: master.serving_size_text, activeIngredientsJson: master.active_ingredients_json,
+      active_ingredients_json: master.active_ingredients_json, ingredientCount: master.ingredient_count,
+      ingredient_count: master.ingredient_count, imageUrl: master.image_url, imageSourceUrl: master.image_source_url,
+      imageProvider: master.image_provider, imageStatus: master.image_status, verificationStatus: master.verification_status,
+      isProvisional: isProvisionalVerificationStatus(master.verification_status), preservedHigherQualityExisting: !saved.written,
+      linkedIngredientCount: Number(saved.linkedIngredientCount) || 0,
     });
   } catch (error) {
     finishPersistence({ success: false, error });
-    console.error("[go-upc-persist] failed", error);
+    const requestId = logInternalError(console, "[go-upc-persist] failed");
     return jsonResponse(
-      {
-        error: "Failed to persist product.",
-        details: error instanceof Error ? error.message : String(error),
-      },
+      internalErrorResponseBody({
+        message: "We couldn't save this product. Please try again.",
+        code: "persistence_failed",
+        requestId,
+      }),
       500,
     );
   }
     },
-  );
+  ).catch(() => jsonResponse(internalErrorResponseBody({
+    code: "persistence_failed", requestId: logInternalError(console, "[go-upc-persist] request failed"),
+  }), 503));
 });

@@ -21,8 +21,7 @@ const corsHeaders = {
   "Access-Control-Expose-Headers": "x-trace-id, x-edge-duration-ms, server-timing",
 };
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-const serviceRoleKey = Deno.env.get("INTERNAL_SERVICE_ROLE_KEY") ??
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const eanSearchToken = Deno.env.get("EAN_SEARCH_TOKEN") ?? "";
 const goUpcApiKey = Deno.env.get("GO_UPC_API_KEY") ?? "";
 const adminSupabase = supabaseUrl && serviceRoleKey
@@ -57,7 +56,7 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: "Method not allowed." }, 405);
       }
       if (!adminSupabase) {
-        return jsonResponse({ error: "Missing Supabase service configuration." }, 500);
+        return jsonResponse({ error: "Product lookup is temporarily unavailable." }, 500);
       }
 
       const finishAuthentication = telemetry.start("authentication", {
@@ -115,6 +114,7 @@ Deno.serve(async (req) => {
       try {
         const result = await resolveExternalCandidate({
           candidate,
+          userId: authenticatedUser.user.id,
           adminSupabase,
           supabaseUrl,
           serviceRoleKey,
@@ -146,5 +146,5 @@ Deno.serve(async (req) => {
         });
       }
     },
-  );
+  ).catch(() => jsonResponse({ error: "Product lookup is temporarily unavailable." }, 503));
 });

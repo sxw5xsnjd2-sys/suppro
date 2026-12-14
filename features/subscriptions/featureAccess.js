@@ -106,13 +106,16 @@ export function formatAllowanceResetDate(resetsAt) {
   return `${date.getDate()} ${MONTH_NAMES[date.getMonth()]}`;
 }
 
+export const PHOTO_RECOVERY_LIMIT_TITLE = "Photo recovery limit reached";
+
 // What the scanner says about adding a product a barcode scan didn't find.
 // Only the server's answer for this scan counts (see requestScanRecovery in
 // src/data/scanBarcodeApi.js): nothing is promised until it arrives.
 //   { kind: "free", message }          adding it is free
-//   { kind: "limit_reached", message } this month's free additions are used
-//                                      up; the scan wasn't charged and the
-//                                      addition can't go ahead
+//   { kind: "limit_reached", title, message }
+//                                      this month's free photo recoveries are
+//                                      used up; the scan wasn't charged and
+//                                      the addition can't go ahead
 //   { kind: "none", message: "" }      nothing to say (Premium, unknown yet,
 //                                      or the request failed)
 export const PRODUCT_ADDITION_KINDS = Object.freeze({
@@ -134,19 +137,23 @@ export function describeProductAddition({ recovery, scanAccess } = {}) {
   }
   if (status !== "recovery_limit") return none;
 
-  const limit = Number.isFinite(recovery?.recoveries?.limit)
-    ? recovery.recoveries.limit
-    : null;
+  const limit =
+    Number.isFinite(recovery?.recoveries?.limit) && recovery.recoveries.limit > 0
+      ? recovery.recoveries.limit
+      : null;
   const resetDate = formatAllowanceResetDate(recovery?.recoveries?.resetsAt);
-  const added = limit
-    ? `You've already added ${limit} products SUPPRO couldn't find this month, the most you can add for free.`
-    : "You've reached this month's limit for adding products SUPPRO couldn't find.";
-  const later = resetDate
-    ? `You can add more from ${resetDate}, or with SUPPRO Premium.`
-    : "You can add more next month, or with SUPPRO Premium.";
+  const used = limit
+    ? `You've used all ${limit} free photo ${limit === 1 ? "recovery" : "recoveries"} this month.`
+    : "You've used all your free photo recoveries this month.";
+  const reset = resetDate
+    ? `Your free recoveries reset on ${resetDate}.`
+    : "Your free recoveries reset next month.";
+  // Premium scans, including photo scans, have no monthly allowance on the
+  // server (scan-barcode and scan-supplement-photos skip metering for it).
   return {
     kind: PRODUCT_ADDITION_KINDS.LIMIT_REACHED,
-    message: `${added} This scan didn't use one of your free scans. ${later}`,
+    title: PHOTO_RECOVERY_LIMIT_TITLE,
+    message: `${used} ${reset} SUPPRO Premium has no monthly limit on scans or photo recoveries.`,
   };
 }
 

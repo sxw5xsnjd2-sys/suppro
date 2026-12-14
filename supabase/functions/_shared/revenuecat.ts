@@ -185,7 +185,7 @@ export async function assertActiveRevenueCatEntitlement({
       ok: false as const,
       status: 500,
       body: {
-        error: "Missing REVENUECAT_SECRET_API_KEY secret.",
+        error: "Subscription verification is temporarily unavailable.",
       },
     };
   }
@@ -194,6 +194,7 @@ export async function assertActiveRevenueCatEntitlement({
     `${REVENUECAT_API_BASE}/subscribers/${encodeURIComponent(userId)}`,
     {
       method: "GET",
+      signal: AbortSignal.timeout(6000),
       headers: {
         Authorization: `Bearer ${revenueCatSecretApiKey}`,
         "Content-Type": "application/json",
@@ -221,12 +222,20 @@ export async function assertActiveRevenueCatEntitlement({
   }
 
   const payload = await response.json().catch(() => null);
+  if (typeof payload?.subscriber?.entitlements !== "object" || !payload.subscriber.entitlements ||
+      Array.isArray(payload.subscriber.entitlements)) {
+    return { ok: false as const, status: 502, body: { error: "Subscription verification is temporarily unavailable." } };
+  }
   const entitlement =
     payload?.subscriber?.entitlements &&
     typeof payload.subscriber.entitlements === "object"
       ? payload.subscriber.entitlements[entitlementId] ?? null
       : null;
 
+  if (entitlement != null && (typeof entitlement !== "object" || !Object.hasOwn(entitlement, "expires_date") ||
+      (entitlement.expires_date !== null && parseTimestamp(entitlement.expires_date) === null))) {
+    return { ok: false as const, status: 502, body: { error: "Subscription verification is temporarily unavailable." } };
+  }
   if (!isRevenueCatEntitlementActive(entitlement)) {
     return {
       ok: false as const,

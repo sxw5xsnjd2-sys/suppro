@@ -1,3 +1,4 @@
+import { catalogueBarcodeCandidates, sameBarcode } from "../../supabase/functions/_shared/barcode-identity.js";
 import { supabase } from "@src/lib/supabase";
 import { ENABLE_DSLD_LOOKUP } from "@src/lib/runtimeConfig";
 import { normalizeBarcode as normalizeOpenFoodFactsBarcode } from "./getOpenFoodFactsProduct";
@@ -61,15 +62,7 @@ function normalizeName(value) {
 
 function buildBarcodeLookupCandidates(barcode, barcodeType) {
   const normalizedBarcode = normalizeOpenFoodFactsBarcode(barcode, barcodeType);
-  const candidates = [normalizedBarcode];
-
-  if (/^\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(`0${normalizedBarcode}`);
-  } else if (/^0\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(normalizedBarcode.slice(1));
-  }
-
-  return Array.from(new Set(candidates.filter(Boolean)));
+  return catalogueBarcodeCandidates(normalizedBarcode, barcodeType);
 }
 
 function formatUpcAWithSpaces(value) {
@@ -286,23 +279,13 @@ async function fetchCachedDsldMatch(barcode, barcodeType) {
 }
 
 function scoreLabelMatch(input, label) {
-  const inputBarcodeCandidates = new Set(
-    buildBarcodeLookupCandidates(input.barcode, input.barcodeType)
-  );
-  const rawLabelBarcode = trimString(label?.upcSku).replace(/\D/g, "");
-  const labelBarcodeCandidates = new Set(rawLabelBarcode ? [rawLabelBarcode] : []);
-  if (/^\d{12}$/.test(rawLabelBarcode)) labelBarcodeCandidates.add(`0${rawLabelBarcode}`);
-  else if (/^0\d{12}$/.test(rawLabelBarcode)) labelBarcodeCandidates.add(rawLabelBarcode.slice(1));
+  const hasExactBarcodeMatch = sameBarcode(label?.upcSku, input.barcode, input.barcodeType);
   const normalizedInputName = normalizeName(input.productName);
   const normalizedLabelName = normalizeName(label?.fullName);
-  const hasExactBarcodeMatch = Array.from(inputBarcodeCandidates).some((candidate) =>
-    labelBarcodeCandidates.has(candidate)
-  );
-
   let score = 0;
   const reasons = [];
 
-  if (rawLabelBarcode && hasExactBarcodeMatch) {
+  if (hasExactBarcodeMatch) {
     score += 70;
     reasons.push("exact_barcode_match");
   }
@@ -483,94 +466,6 @@ function buildDsldMatchFromLabel(label, confidence) {
   };
 }
 
-async function insertLookupAttempt(payload, telemetry) {
-  const finish = telemetry?.start?.("dsld_lookup_attempt_write", {
-    provider: "dsld",
-  });
-  try {
-    await supabase.from("dsld_lookup_attempts").insert(payload);
-    finish?.({ success: true });
-  } catch (error) {
-    finish?.({ success: false, error });
-    console.warn("[dsld] failed to record lookup attempt", error);
-  }
-}
-
-async function cacheDsldLabelMatch(
-  label,
-  match,
-  barcode,
-  barcodeType,
-  productName,
-  telemetry
-) {
-  const finish = telemetry?.start?.("dsld_cache_persistence", {
-    provider: "dsld",
-  });
-  const barcodeNormalized = normalizeOpenFoodFactsBarcode(barcode, barcodeType);
-  const ingredientRows = flattenLabelIngredientRows(label?.ingredientRows).map((row) => ({
-    dsld_id: label.id,
-    ...row,
-    raw_json: row,
-  }));
-  const statementRows = normalizeStatements(label?.statements).map((row) => ({
-    dsld_id: label.id,
-    statement_type: row.statement_type,
-    statement: row.statement,
-    raw_json: row,
-  }));
-
-  try {
-    await supabase.from("dsld_products_cache").upsert(
-      {
-        dsld_id: label.id,
-        product_name: trimString(label?.fullName) || trimString(productName) || null,
-        brand_name: trimString(label?.brandName) || null,
-        barcode_raw: trimString(label?.upcSku) || null,
-        barcode_normalized: barcodeNormalized || null,
-        market_status: marketStatusFromOffMarket(label?.offMarket),
-        serving_size: formatServingSize(label),
-        supplement_form: trimString(label?.physicalState?.langualCodeDescription) || null,
-        suggested_use:
-          normalizeStatements(label?.statements).find((row) =>
-            row.statement_type.toLowerCase().includes("suggested/recommended/usage/directions")
-          )?.statement ?? null,
-        source_url: `https://dsld.od.nih.gov/label/${label.id}`,
-        raw_json: label,
-        fetched_at: new Date().toISOString(),
-      },
-      { onConflict: "dsld_id" }
-    );
-
-    await supabase.from("dsld_product_ingredients").delete().eq("dsld_id", label.id);
-    if (ingredientRows.length > 0) {
-      await supabase.from("dsld_product_ingredients").insert(ingredientRows);
-    }
-
-    await supabase.from("dsld_product_label_statements").delete().eq("dsld_id", label.id);
-    if (statementRows.length > 0) {
-      await supabase.from("dsld_product_label_statements").insert(statementRows);
-    }
-    finish?.({ success: true, rowCount: ingredientRows.length });
-  } catch (error) {
-    finish?.({ success: false, error });
-    console.warn("[dsld] failed to cache label", error);
-  }
-
-  await insertLookupAttempt({
-    input_barcode: trimString(barcode) || null,
-    normalized_barcode: barcodeNormalized || null,
-    input_brand: null,
-    input_product_name: trimString(productName) || null,
-    matched_dsld_id: label.id,
-    confidence: match.confidence,
-    match_reasons: match.reasons,
-    search_path: "live_api",
-    success: true,
-    error_message: null,
-  }, telemetry);
-}
-
 export async function maybeFetchDsldScanMatch({
   barcode,
   barcodeType,
@@ -634,46 +529,13 @@ export async function maybeFetchDsldScanMatch({
     result.confidence = best?.match?.confidence ?? "low";
 
     if (!best || best.match.confidence !== "high") {
-      await insertLookupAttempt({
-        input_barcode: trimString(barcode) || null,
-        normalized_barcode: normalizedBarcode || null,
-        input_brand: null,
-        input_product_name: trimString(productName) || null,
-        matched_dsld_id: best?.label?.id ?? null,
-        confidence: best?.match?.confidence ?? "low",
-        match_reasons: best?.match?.reasons ?? [],
-        search_path: "live_api",
-        success: false,
-        error_message: "Low confidence DSLD result",
-      }, telemetry);
       return result;
     }
 
     const dsldMatch = buildDsldMatchFromLabel(best.label, best.match.confidence);
     result.dsldMatch = dsldMatch;
-    await cacheDsldLabelMatch(
-      best.label,
-      best.match,
-      barcode,
-      barcodeType,
-      productName,
-      telemetry
-    );
     return result;
-  } catch (error) {
-    await insertLookupAttempt({
-      input_barcode: trimString(barcode) || null,
-      normalized_barcode: normalizedBarcode || null,
-      input_brand: null,
-      input_product_name: trimString(productName) || null,
-      matched_dsld_id: null,
-      confidence: "low",
-      match_reasons: [],
-      search_path: "live_api",
-      success: false,
-      error_message: trimString(error?.message) || "DSLD lookup failed",
-    }, telemetry);
-    console.warn("[dsld] lookup failed", error);
+  } catch {
     return result;
   }
 }

@@ -19,10 +19,7 @@ import {
   requestScanRecovery,
 } from "@src/data/scanBarcodeApi";
 import { fetchIngredientMatchCatalog } from "@src/data/getIngredientMatchCatalog";
-import {
-  persistDsldProduct,
-  persistGoUpcProduct,
-} from "@src/data/persistGoUpcProduct";
+import { persistDsldProduct } from "@src/data/persistGoUpcProduct";
 import { queueMissingActiveIngredients } from "@src/data/queueMissingActiveIngredients";
 import { scanSupplementPhotos } from "@src/data/scanSupplementPhotos";
 import { enrichProductImageIfNeeded } from "@src/lib/productImages";
@@ -483,7 +480,7 @@ function isVerifiedMasterBarcodeProduct(product) {
 
 async function persistCanonicalDsldProduct(product, barcodeType, telemetry) {
   const persisted = await persistDsldProduct(product, barcodeType, telemetry);
-  if (!persisted || typeof persisted !== "object") {
+  if (!persisted?.productId) {
     return product;
   }
 
@@ -509,8 +506,8 @@ function logScannerSource(source, product) {
   });
 }
 
-async function persistProvisionalGoUpcProduct(product, barcodeType, telemetry) {
-  const persisted = await persistGoUpcProduct(product, barcodeType, telemetry);
+// Adds the catalogue record (id, name, image) to a product found by a provider.
+function mergePersistedProduct(product, persisted) {
   if (!persisted || typeof persisted !== "object") {
     return product;
   }
@@ -1203,15 +1200,11 @@ export const useScannerStore = create((set, get) => ({
               trimString(providerResult.provider) ||
               "go_upc";
             scanFinalized = scanFinalized || providerResult.finalized;
-            product = await latencyTrace.measure(
-              "product_persistence",
-              () =>
-                persistProvisionalGoUpcProduct(
-                  providerResult.product,
-                  nextBarcodeType,
-                  latencyTrace,
-                ),
-              { provider: "supabase", source: providerSource },
+            // The server saves its own copy of the provider's product and
+            // returns the record; the app's copy isn't sent back to be saved.
+            product = mergePersistedProduct(
+              providerResult.product,
+              providerResult.persisted,
             );
             product = {
               ...product,

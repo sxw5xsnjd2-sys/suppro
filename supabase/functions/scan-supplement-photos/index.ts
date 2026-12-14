@@ -1,4 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import {
+  internalErrorResponseBody,
+  logInternalError,
+} from "../_shared/safe-error-response.js";
+import { catalogueBarcode } from "../_shared/barcode-identity.js";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authenticateSupabaseUser } from "../_shared/revenuecat.ts";
 import {
@@ -840,21 +845,7 @@ function sanitizeCurrentProduct(value: unknown): CurrentProductContext {
   };
 }
 
-function buildBarcodeLookupCandidates(
-  barcode: string,
-  barcodeType?: string | null,
-): string[] {
-  const normalizedBarcode = normalizeBarcode(barcode, barcodeType);
-  const candidates = [normalizedBarcode];
 
-  if (/^\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(`0${normalizedBarcode}`);
-  } else if (/^0\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(normalizedBarcode.slice(1));
-  }
-
-  return Array.from(new Set(candidates.filter(Boolean)));
-}
 
 function extractCompletionContent(rawContent: unknown): string {
   if (typeof rawContent === "string") {
@@ -3410,110 +3401,6 @@ async function fetchOpenAiExtraction({
   return initialResult;
 }
 
-async function fetchOffProductById(productId: string) {
-  const { data, error } = await adminSupabase!
-    .from(TABLES.products)
-    .select("id, barcode, name, ingredients")
-    .eq("id", productId)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(`[supabase:${TABLES.products}] ${error.message}`);
-  }
-
-  return data;
-}
-
-async function fetchOffProductByBarcode(
-  barcode: string,
-  barcodeType?: string | null,
-) {
-  const barcodeCandidates = buildBarcodeLookupCandidates(barcode, barcodeType);
-  const { data, error } = await adminSupabase!
-    .from(TABLES.products)
-    .select("id, barcode, name, ingredients")
-    .in("barcode", barcodeCandidates);
-
-  if (error) {
-    throw new Error(`[supabase:${TABLES.products}] ${error.message}`);
-  }
-
-  return barcodeCandidates
-    .map((candidate) =>
-      (data ?? []).find((row) => trimString(row?.barcode) === candidate),
-    )
-    .find(Boolean);
-}
-
-async function resolveOrCreateProduct({
-  requestedProductId,
-  barcode,
-  barcodeType,
-  fallbackName,
-  fallbackIngredients,
-}: {
-  requestedProductId: string;
-  barcode: string;
-  barcodeType?: string | null;
-  fallbackName: string;
-  fallbackIngredients: string;
-}) {
-  const cleanProductId = trimString(requestedProductId);
-
-  if (cleanProductId) {
-    const existingById = await fetchOffProductById(cleanProductId);
-    if (existingById?.id) {
-      return {
-        productId: trimString(existingById.id),
-        product: existingById,
-        createdProduct: false,
-      };
-    }
-  }
-
-  const existingByBarcode = await fetchOffProductByBarcode(
-    barcode,
-    barcodeType,
-  );
-  if (existingByBarcode?.id) {
-    return {
-      productId: trimString(existingByBarcode.id),
-      product: existingByBarcode,
-      createdProduct: false,
-    };
-  }
-
-  const nextProduct = {
-    id: crypto.randomUUID(),
-    barcode: normalizeBarcode(barcode, barcodeType),
-    name: fallbackName || "Scanned supplement",
-    ingredients: fallbackIngredients || "",
-  };
-
-  const { error: insertError } = await adminSupabase!
-    .from(TABLES.products)
-    .insert(nextProduct);
-
-  if (insertError) {
-    const winningRow = await fetchOffProductByBarcode(barcode, barcodeType);
-    if (winningRow?.id) {
-      return {
-        productId: trimString(winningRow.id),
-        product: winningRow,
-        createdProduct: false,
-      };
-    }
-
-    throw new Error(`[supabase:${TABLES.products}] ${insertError.message}`);
-  }
-
-  return {
-    productId: nextProduct.id,
-    product: nextProduct,
-    createdProduct: true,
-  };
-}
-
 async function fetchAliasRows() {
   const { data, error } = await adminSupabase!.from(TABLES.aliases).select("*");
 
@@ -3992,181 +3879,6 @@ function emitIngredientRowLifecycleTelemetry({
   }
 }
 
-async function fetchProductActiveIngredientSnapshot(productId: string) {
-  const { data, error } = await adminSupabase!
-    .from(TABLES.activeIngredients)
-    .select("*")
-    .eq("product_id", productId);
-
-  if (error) {
-    throw new Error(`[supabase:${TABLES.activeIngredients}] ${error.message}`);
-  }
-
-  return (data ?? []).map((row) => {
-    const { id: _id, ...rest } = row;
-    return rest;
-  });
-}
-
-async function fetchMasterSnapshot(productId: string) {
-  const { data, error } = await adminSupabase!
-    .from(TABLES.supplementMaster)
-    .select("*")
-    .eq("product_id", productId)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(`[supabase:${TABLES.supplementMaster}] ${error.message}`);
-  }
-
-  return data;
-}
-
-async function restoreCanonicalSnapshot({
-  productId,
-  activeRows,
-  masterRow,
-}: {
-  productId: string;
-  activeRows: Record<string, unknown>[];
-  masterRow: Record<string, unknown> | null;
-}) {
-  await adminSupabase!
-    .from(TABLES.activeIngredients)
-    .delete()
-    .eq("product_id", productId);
-
-  if (activeRows.length) {
-    const { error: restoreIngredientsError } = await adminSupabase!
-      .from(TABLES.activeIngredients)
-      .insert(activeRows);
-
-    if (restoreIngredientsError) {
-      console.error(
-        "Failed to restore product_active_ingredients",
-        restoreIngredientsError,
-      );
-    }
-  }
-
-  if (masterRow) {
-    const { error: restoreMasterError } = await adminSupabase!
-      .from(TABLES.supplementMaster)
-      .upsert(masterRow, {
-        onConflict: "product_id",
-      });
-
-    if (restoreMasterError) {
-      console.error(
-        "Failed to restore supplement_products_master",
-        restoreMasterError,
-      );
-    }
-  } else {
-    const { error: deleteMasterError } = await adminSupabase!
-      .from(TABLES.supplementMaster)
-      .delete()
-      .eq("product_id", productId);
-
-    if (deleteMasterError) {
-      console.error(
-        "Failed to clear restored supplement_products_master",
-        deleteMasterError,
-      );
-    }
-  }
-}
-
-async function replaceCanonicalRows({
-  productId,
-  barcode,
-  rowsToInsert,
-  masterRows,
-  displayName,
-  servingSizeText,
-  namingConfidence,
-}: {
-  productId: string;
-  barcode: string | null;
-  rowsToInsert: Record<string, unknown>[];
-  masterRows: Record<string, unknown>[];
-  displayName: string;
-  servingSizeText: string | null;
-  namingConfidence: number | null;
-}) {
-  const previousActiveRows =
-    await fetchProductActiveIngredientSnapshot(productId);
-  const previousMasterRow = await fetchMasterSnapshot(productId);
-  const previousRevision =
-    parseIntegerLike(previousMasterRow?.photo_improvement_revision) ?? 0;
-  const committedRevision = previousRevision + 1;
-  const acceptedAttemptId = `photo-v1-${crypto.randomUUID()}`;
-
-  try {
-    const { error: deleteIngredientsError } = await adminSupabase!
-      .from(TABLES.activeIngredients)
-      .delete()
-      .eq("product_id", productId);
-
-    if (deleteIngredientsError) {
-      throw new Error(
-        `[supabase:${TABLES.activeIngredients}] ${deleteIngredientsError.message}`,
-      );
-    }
-
-    if (rowsToInsert.length) {
-      const { error: insertIngredientsError } = await adminSupabase!
-        .from(TABLES.activeIngredients)
-        .insert(rowsToInsert);
-
-      if (insertIngredientsError) {
-        throw new Error(
-          `[supabase:${TABLES.activeIngredients}] ${insertIngredientsError.message}`,
-        );
-      }
-    }
-
-    const masterActiveIngredients = buildMasterActiveIngredients(masterRows);
-    const { error: masterError } = await adminSupabase!
-      .from(TABLES.supplementMaster)
-      .upsert(
-        {
-          product_id: productId,
-          barcode: trimString(barcode) || null,
-          display_name: displayName,
-          serving_size_text: servingSizeText,
-          verification_status: "photo_verified",
-          name_source: "photo_rescue_ai",
-          naming_confidence:
-            typeof namingConfidence === "number" ? namingConfidence : null,
-          active_ingredients_json: masterActiveIngredients,
-          ingredient_count: masterActiveIngredients.length,
-          processed_at: new Date().toISOString(),
-          photo_improvement_revision: committedRevision,
-          photo_improvement_accepted_attempt_id: acceptedAttemptId,
-        },
-        {
-          onConflict: "product_id",
-        },
-      );
-
-    if (masterError) {
-      throw new Error(
-        `[supabase:${TABLES.supplementMaster}] ${masterError.message}`,
-      );
-    }
-  } catch (error) {
-    await restoreCanonicalSnapshot({
-      productId,
-      activeRows: previousActiveRows,
-      masterRow: previousMasterRow,
-    });
-    throw error;
-  }
-
-  return { committedRevision, acceptedAttemptId };
-}
-
 async function fetchMissingOccurrencesForProduct(productId: string) {
   const { data, error } = await adminSupabase!
     .from(TABLES.missingOccurrences)
@@ -4488,8 +4200,8 @@ function scheduleBackgroundTask(promise: Promise<unknown>) {
     return;
   }
 
-  promise.catch((error) => {
-    console.error("Background task failed", error);
+  promise.catch(() => {
+    logInternalError(console, "[photo] background task failed");
   });
 }
 
@@ -4564,22 +4276,24 @@ Deno.serve(async (req) => {
         | undefined;
       try {
         if (!adminSupabase) {
+          const requestId = logInternalError(console, "[scan-supplement-photos] missing service configuration");
           return jsonResponse(
-            {
-              error:
-                "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY secret.",
-            },
-            500,
+            internalErrorResponseBody({
+              message: "Photo scanning is unavailable right now. Please try again shortly.",
+              code: "photo_scan_unavailable", requestId,
+            }),
+            503,
           );
         }
 
         if (!openAiApiKey) {
+          const requestId = logInternalError(console, "[scan-supplement-photos] missing model configuration");
           return jsonResponse(
-            {
-              error:
-                "Missing OPENAI_API_KEY secret for scan-supplement-photos function.",
-            },
-            500,
+            internalErrorResponseBody({
+              message: "Photo scanning is unavailable right now. Please try again shortly.",
+              code: "photo_scan_unavailable", requestId,
+            }),
+            503,
           );
         }
 
@@ -4649,7 +4363,6 @@ Deno.serve(async (req) => {
           barcodeType,
           ingredientsImage,
           productImage,
-          currentProduct,
           requestedProductId,
           scanOperationId,
         } = validatedRequest.value;
@@ -4741,7 +4454,7 @@ Deno.serve(async (req) => {
           telemetry,
         );
         const aiResult = await fetchOpenAiExtraction({
-          currentProduct,
+          currentProduct: null,
           ingredientsImage,
           productImage,
           ingredientsOcr,
@@ -4753,88 +4466,8 @@ Deno.serve(async (req) => {
           { provider: "supabase" },
         );
 
-        const rawProductName =
-          aiResult.productText.front_label_name ||
-          currentProduct?.productName ||
-          "Scanned supplement";
-        const rawIngredientText =
-          aiResult.productText.ingredient_panel_text ||
-          currentProduct?.ingredientsText ||
-          aiResult.productText.raw_text ||
-          "";
-
-        const productResolution = await resolveOrCreateProduct({
-          requestedProductId,
-          barcode,
-          barcodeType,
-          fallbackName: rawProductName,
-          fallbackIngredients: rawIngredientText,
-        });
-
-        const processedAt = new Date().toISOString();
-        const offProductName =
-          rawProductName ||
-          trimString(productResolution.product?.name) ||
-          "Scanned supplement";
-        const contentHash = await buildContentHash({
-          barcode,
-          barcodeType,
-          name: offProductName,
-          ingredients: rawIngredientText,
-        });
-
-        const { error: offProductsError } = await adminSupabase
-          .from(TABLES.products)
-          .upsert(
-            {
-              id: productResolution.productId,
-              barcode,
-              name: offProductName,
-              ingredients: rawIngredientText,
-            },
-            {
-              onConflict: "id",
-            },
-          );
-
-        if (offProductsError) {
-          throw new Error(
-            `[supabase:${TABLES.products}] ${offProductsError.message}`,
-          );
-        }
-
-        const { error: classificationError } = await adminSupabase
-          .from(TABLES.classification)
-          .upsert(
-            {
-              product_id: productResolution.productId,
-              barcode,
-              name: offProductName,
-              ingredients: rawIngredientText,
-              content_hash: contentHash,
-              excluded_by_sql: null,
-              exclusion_reason: null,
-              classification_model: openAiModel,
-              classification_prompt_version: CLASSIFICATION_PROMPT_VERSION,
-              is_supplement: aiResult.classification.is_supplement,
-              supplement_confidence: aiResult.classification.confidence,
-              supplement_category: aiResult.classification.category,
-              should_extract: aiResult.classification.should_extract,
-              classification_reason: aiResult.classification.reason,
-              raw_ai_json: aiResult.classification,
-              batch_id: null,
-              processed_at: processedAt,
-            },
-            {
-              onConflict: "product_id",
-            },
-          );
-
-        if (classificationError) {
-          throw new Error(
-            `[supabase:${TABLES.classification}] ${classificationError.message}`,
-          );
-        }
+        const offProductName = aiResult.productText.front_label_name || aiResult.naming.product_name || "Scanned supplement";
+        const rawIngredientText = aiResult.productText.ingredient_panel_text || aiResult.productText.raw_text || "";
 
         if (!aiResult.classification.is_supplement) {
           finishCanonicalPersistence?.({
@@ -4842,10 +4475,10 @@ Deno.serve(async (req) => {
             success: true,
           });
           return jsonResponse({
-            productId: productResolution.productId,
+            productId: null,
             displayName: offProductName,
             productName: offProductName,
-            createdProduct: productResolution.createdProduct,
+            createdProduct: false,
             wroteCanonicalData: false,
             isSupplement: false,
             classificationConfidence: aiResult.classification.confidence,
@@ -4863,63 +4496,7 @@ Deno.serve(async (req) => {
           aiResult.naming.full_product_name ||
           aiResult.naming.product_name ||
           aiResult.naming.display_name ||
-          rawProductName ||
-          trimString(productResolution.product?.name) ||
-          "Scanned supplement";
-
-        const { error: extractionError } = await adminSupabase
-          .from(TABLES.extraction)
-          .upsert(
-            {
-              product_id: productResolution.productId,
-              content_hash: contentHash,
-              extraction_model: openAiModel,
-              extraction_prompt_version: EXTRACTION_PROMPT_VERSION,
-              extraction_status: "succeeded",
-              serving_size_text: aiResult.extraction.serving_size_text,
-              notes: aiResult.extraction.notes,
-              raw_ai_json: aiResult.extraction,
-              batch_id: null,
-              processed_at: processedAt,
-            },
-            {
-              onConflict: "product_id",
-            },
-          );
-
-        if (extractionError) {
-          throw new Error(
-            `[supabase:${TABLES.extraction}] ${extractionError.message}`,
-          );
-        }
-
-        const { error: namingError } = await adminSupabase
-          .from(TABLES.naming)
-          .upsert(
-            {
-              product_id: productResolution.productId,
-              content_hash: contentHash,
-              naming_model: openAiModel,
-              naming_prompt_version: NAMING_PROMPT_VERSION,
-              batch_id: null,
-              display_name: displayName,
-              brand_name: aiResult.naming.brand_name,
-              product_type: aiResult.naming.product_type,
-              form_factor: aiResult.naming.form_factor,
-              flavor: aiResult.naming.flavor,
-              confidence: aiResult.naming.confidence,
-              notes: aiResult.naming.notes,
-              raw_ai_json: aiResult.naming,
-              processed_at: processedAt,
-            },
-            {
-              onConflict: "product_id",
-            },
-          );
-
-        if (namingError) {
-          throw new Error(`[supabase:${TABLES.naming}] ${namingError.message}`);
-        }
+          offProductName;
 
         const [aliasRows, approvedSupplements] = await Promise.all([
           fetchAliasRows(),
@@ -4934,7 +4511,7 @@ Deno.serve(async (req) => {
           aiResult.productText.raw_text ||
           "";
         const resolvedIngredients = buildResolvedActiveIngredientRows({
-          productId: productResolution.productId,
+          productId: "",
           ingredients: aiResult.extraction.ingredients_found,
           modelExtractedRowCount: aiResult.rowLifecycle.modelExtractedRowCount,
           initialModelIngredientTypes:
@@ -4975,19 +4552,61 @@ Deno.serve(async (req) => {
           );
         }
 
-        const persistenceResult = await replaceCanonicalRows({
-          productId: productResolution.productId,
-          barcode,
-          rowsToInsert: resolvedIngredients.rows,
-          masterRows: resolvedIngredients.activeRows,
+        const activeIngredients = buildMasterActiveIngredients(resolvedIngredients.activeRows);
+        const personalResult = {
+          productId: null,
           displayName,
+          productName: displayName,
+          createdProduct: false,
+          wroteCanonicalData: false,
+          isSupplement: true,
+          classificationConfidence: aiResult.classification.confidence,
+          category: aiResult.classification.category,
+          source: "photo_rescue",
+          confidence:
+            aiResult.naming.confidence || aiResult.classification.confidence,
+          ingredients: activeIngredients,
           servingSizeText: aiResult.extraction.serving_size_text,
-          namingConfidence: aiResult.naming.confidence,
-        });
+          rawText: aiResult.productText.raw_text,
+          unresolvedIngredientCount: resolvedIngredients.unresolvedRows.length,
+        };
+
+        // Shared catalogue save, as before Phase 0, so every app version gets a
+        // product id it can add to the Stack. Only signed-in members reach this
+        // point (guests are refused above). The service-only RPC creates or
+        // improves new and unverified-provider records only: it never
+        // overwrites a verified, curated or photo-verified record, and it
+        // refuses a requested product whose barcode differs. The ingredient
+        // rows are the server's own reading of the photos, never the app's.
+        // Any failure keeps the member's personal result; the scan still
+        // succeeds (owner decision, 12 December 2026).
+        const { data: saved, error: saveError } = await adminSupabase.rpc("persist_scan_catalogue_product", {
+          p_barcode: catalogueBarcode(barcode, barcodeType), p_source: "photo", p_name: displayName,
+          p_data: {
+            barcodeType, requestedProductId, rows: resolvedIngredients.rows, activeIngredients, ingredientsText: rawIngredientText,
+            fullName: offProductName, servingSizeText: aiResult.extraction.serving_size_text,
+            confidence: aiResult.naming.confidence, attemptId: `photo-v1-${crypto.randomUUID()}`,
+            model: openAiModel, promptVersion: EXTRACTION_PROMPT_VERSION,
+          },
+        }).then((result) => result, () => ({ data: null, error: true }));
+        const identityMismatch = saved?.code === "product_identity_mismatch";
+        if (!identityMismatch && (saveError || !saved?.master)) {
+          logInternalError(console, "[photo] catalogue save unavailable");
+        }
+        const productResolution = !identityMismatch && saved?.master
+          ? saved
+          : { written: false, createdProduct: false, productId: null, master: {} };
         finishCanonicalPersistence?.({
           ingredientCount: resolvedIngredients.activeRows.length,
           rowCount: resolvedIngredients.rows.length,
-          success: true,
+          resultStatus: identityMismatch
+            ? "identity_mismatch"
+            : productResolution.written
+              ? "catalogue_written"
+              : productResolution.productId
+                ? "catalogue_protected"
+                : "personal_only",
+          success: !identityMismatch,
         });
         emitIngredientRowLifecycleTelemetry({
           telemetry,
@@ -5002,89 +4621,173 @@ Deno.serve(async (req) => {
           persistenceActiveRowCount: resolvedIngredients.activeRows.length,
         });
 
-        const finishScoreRefresh = telemetry.start("score_refresh_follow_up", {
-          provider: "supabase",
-        });
-        try {
-          const queuedScoreRefresh = await enqueueProductScoreRefresh({
-            adminSupabase,
-            productId: productResolution.productId,
-            reason: "photo_product_ingredients_persisted",
-          });
-          if (!queuedScoreRefresh) {
-            console.warn("[photo-improvement-follow-up]", {
-              productId: productResolution.productId,
-              warning: "score_refresh_enqueue_failed",
+        if (productResolution.written) {
+          try {
+            const processedAt = new Date().toISOString();
+            const contentHash = await buildContentHash({ barcode, barcodeType, name: offProductName, ingredients: rawIngredientText });
+            const { error: classificationError } = await adminSupabase
+              .from(TABLES.classification)
+              .upsert(
+                {
+                  product_id: productResolution.productId,
+                  barcode,
+                  name: offProductName,
+                  ingredients: rawIngredientText,
+                  content_hash: contentHash,
+                  excluded_by_sql: null,
+                  exclusion_reason: null,
+                  classification_model: openAiModel,
+                  classification_prompt_version: CLASSIFICATION_PROMPT_VERSION,
+                  is_supplement: aiResult.classification.is_supplement,
+                  supplement_confidence: aiResult.classification.confidence,
+                  supplement_category: aiResult.classification.category,
+                  should_extract: aiResult.classification.should_extract,
+                  classification_reason: aiResult.classification.reason,
+                  raw_ai_json: aiResult.classification,
+                  batch_id: null,
+                  processed_at: processedAt,
+                },
+                {
+                  onConflict: "product_id",
+                },
+              );
+
+            if (classificationError) {
+              throw new Error(
+                `[supabase:${TABLES.classification}] ${classificationError.message}`,
+              );
+            }
+
+            const { error: extractionError } = await adminSupabase
+              .from(TABLES.extraction)
+              .upsert(
+                {
+                  product_id: productResolution.productId,
+                  content_hash: contentHash,
+                  extraction_model: openAiModel,
+                  extraction_prompt_version: EXTRACTION_PROMPT_VERSION,
+                  extraction_status: "succeeded",
+                  serving_size_text: aiResult.extraction.serving_size_text,
+                  notes: aiResult.extraction.notes,
+                  raw_ai_json: aiResult.extraction,
+                  batch_id: null,
+                  processed_at: processedAt,
+                },
+                {
+                  onConflict: "product_id",
+                },
+              );
+
+            if (extractionError) {
+              throw new Error(
+                `[supabase:${TABLES.extraction}] ${extractionError.message}`,
+              );
+            }
+
+            const { error: namingError } = await adminSupabase
+              .from(TABLES.naming)
+              .upsert(
+                {
+                  product_id: productResolution.productId,
+                  content_hash: contentHash,
+                  naming_model: openAiModel,
+                  naming_prompt_version: NAMING_PROMPT_VERSION,
+                  batch_id: null,
+                  display_name: displayName,
+                  brand_name: aiResult.naming.brand_name,
+                  product_type: aiResult.naming.product_type,
+                  form_factor: aiResult.naming.form_factor,
+                  flavor: aiResult.naming.flavor,
+                  confidence: aiResult.naming.confidence,
+                  notes: aiResult.naming.notes,
+                  raw_ai_json: aiResult.naming,
+                  processed_at: processedAt,
+                },
+                {
+                  onConflict: "product_id",
+                },
+              );
+
+            if (namingError) {
+              throw new Error(`[supabase:${TABLES.naming}] ${namingError.message}`);
+            }
+
+            const finishScoreRefresh = telemetry.start("score_refresh_follow_up", {
+              provider: "supabase",
             });
+            try {
+              const queuedScoreRefresh = await enqueueProductScoreRefresh({
+                adminSupabase,
+                productId: productResolution.productId,
+                reason: "photo_product_ingredients_persisted",
+              });
+              if (!queuedScoreRefresh) {
+                console.warn("[photo-improvement-follow-up]", {
+                  warning: "score_refresh_enqueue_failed",
+                });
+              }
+              finishScoreRefresh({ success: Boolean(queuedScoreRefresh) });
+            } catch (error) {
+              finishScoreRefresh({ success: false, error });
+              console.warn("[photo-improvement-follow-up]", {
+                warning: "score_refresh_enqueue_failed",
+              });
+            }
+
+            const finishReviewArtifacts = telemetry.start(
+              "review_provenance_artifact_creation",
+              { provider: "supabase" },
+            );
+            let affectedReviewNames;
+            try {
+              affectedReviewNames = await replaceReviewArtifacts({
+                productId: productResolution.productId,
+                unresolvedRows: resolvedIngredients.unresolvedRows,
+                malformedDosages: resolvedIngredients.malformedDosages,
+                unverifiedDoses: resolvedIngredients.unverifiedDoses,
+              });
+              finishReviewArtifacts({
+                rowCount: affectedReviewNames.length,
+                success: true,
+              });
+            } catch (error) {
+              finishReviewArtifacts({ success: false, error });
+              throw error;
+            }
+
+            const finishReviewFollowUp = telemetry.start(
+              "review_follow_up_scheduling",
+            );
+            const queuedReviewFollowUp = queueReviewCandidateRefresh(
+              affectedReviewNames,
+              telemetry,
+            );
+            finishReviewFollowUp({
+              resultStatus: queuedReviewFollowUp ? "queued" : "not_required",
+              rowCount: affectedReviewNames.length,
+              success: true,
+            });
+          } catch {
+            logInternalError(console, "[photo] catalogue follow-up failed");
           }
-          finishScoreRefresh({ success: Boolean(queuedScoreRefresh) });
-        } catch (error) {
-          finishScoreRefresh({ success: false, error });
-          console.warn("[photo-improvement-follow-up]", {
-            productId: productResolution.productId,
-            warning: "score_refresh_enqueue_failed",
-          });
         }
-
-        const finishReviewArtifacts = telemetry.start(
-          "review_provenance_artifact_creation",
-          { provider: "supabase" },
-        );
-        let affectedReviewNames;
-        try {
-          affectedReviewNames = await replaceReviewArtifacts({
+        const responseBody = productResolution.productId
+          ? {
+            ...personalResult,
             productId: productResolution.productId,
-            unresolvedRows: resolvedIngredients.unresolvedRows,
-            malformedDosages: resolvedIngredients.malformedDosages,
-            unverifiedDoses: resolvedIngredients.unverifiedDoses,
-          });
-          finishReviewArtifacts({
-            rowCount: affectedReviewNames.length,
-            success: true,
-          });
-        } catch (error) {
-          finishReviewArtifacts({ success: false, error });
-          throw error;
-        }
+            createdProduct: productResolution.createdProduct,
+            wroteCanonicalData: productResolution.written,
+            source: productResolution.written ? "photo_rescue_canonical" : "photo_rescue",
+            committedRevision: productResolution.master.photo_improvement_revision,
+            acceptedAttemptId: productResolution.master.photo_improvement_accepted_attempt_id,
+          }
+          : personalResult;
 
-        const finishReviewFollowUp = telemetry.start(
-          "review_follow_up_scheduling",
-        );
-        const queuedReviewFollowUp = queueReviewCandidateRefresh(
-          affectedReviewNames,
-          telemetry,
-        );
-        finishReviewFollowUp({
-          resultStatus: queuedReviewFollowUp ? "queued" : "not_required",
-          rowCount: affectedReviewNames.length,
-          success: true,
-        });
-
-        const successBody = {
-          productId: productResolution.productId,
-          displayName,
-          productName: displayName,
-          createdProduct: productResolution.createdProduct,
-          wroteCanonicalData: true,
-          isSupplement: true,
-          classificationConfidence: aiResult.classification.confidence,
-          category: aiResult.classification.category,
-          source: "photo_rescue_canonical",
-          confidence:
-            aiResult.naming.confidence || aiResult.classification.confidence,
-          ingredients: buildMasterActiveIngredients(
-            resolvedIngredients.activeRows,
-          ),
-          servingSizeText: aiResult.extraction.serving_size_text,
-          rawText: aiResult.productText.raw_text,
-          unresolvedIngredientCount: resolvedIngredients.unresolvedRows.length,
-          committedRevision: persistenceResult.committedRevision,
-          acceptedAttemptId: persistenceResult.acceptedAttemptId,
-        };
-
-        // The scan is recorded as successful before the result is sent, so a
-        // dropped response can be recovered without another charge. If the
-        // reservation was released or expired meanwhile, the result is withheld.
+        // The scan is recorded as successful, with the exact body sent, before
+        // the result is sent: a retry after a dropped response gets the same
+        // answer (same product id) without another charge or any OCR, model
+        // or catalogue work. If the reservation was released or expired
+        // meanwhile, the result is withheld.
         if (meteredScan) {
           const finalized = await finalizeMonthlyUsage(adminSupabase, {
             userId: authenticatedUser.user.id,
@@ -5093,8 +4796,8 @@ Deno.serve(async (req) => {
             result: {
               source: "photo",
               photo: {
-                ...successBody,
-                rawText: String(successBody.rawText ?? "").slice(0, 20000),
+                ...responseBody,
+                rawText: String(responseBody.rawText ?? "").slice(0, 20000),
               },
             },
           });
@@ -5112,7 +4815,7 @@ Deno.serve(async (req) => {
           }
         }
 
-        return jsonResponse(successBody);
+        return jsonResponse(responseBody);
       } catch (error) {
         finishCanonicalPersistence?.({ success: false, error });
         if (error instanceof PhotoVerificationUnresolvedError) {
@@ -5125,11 +4828,16 @@ Deno.serve(async (req) => {
             422,
           );
         }
+        const requestId = logInternalError(
+          console,
+          "[scan-supplement-photos] request failed",
+        );
         return jsonResponse(
-          {
-            error: "Unexpected scan-supplement-photos failure",
-            details: error instanceof Error ? error.message : String(error),
-          },
+          internalErrorResponseBody({
+            message: "We couldn't read those photos. Please try again.",
+            code: "photo_scan_failed",
+            requestId,
+          }),
           500,
         );
       }

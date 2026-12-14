@@ -801,3 +801,195 @@ paywall appears.
   (`runWithSubscriptionAccess`, or `requireSubscriptionAccess(name,
   { onAccess })`): AI chat, Rankings, Me's Adherence and Health, and the
   product page's favourites and rankings.
+
+## 11. Phase 0 security (12 December 2026)
+
+Local changes only; nothing is deployed. **Two database migrations are
+required**, in order and before the functions that use them:
+`20261212161539_phase0_catalogue_persistence.sql` and
+`20261213200000_link_scan_catalogue_ingredients.sql`.
+
+### 11.1 What changed
+
+**Catalogue writes: one service-only RPC.** `persist_scan_catalogue_product`
+(execute granted to `service_role` only) decides identity and quality of
+every scan save in one locked transaction:
+- Equivalent UPC-A / EAN-13 / GTIN-14 spellings resolve to one product
+  (14-digit padded match). Explicit Code 128/39/93 values and GTIN-14s with a
+  non-zero packaging indicator stay separate.
+- A master that is `verified`, `dsld_verified`, `photo_verified` or has no
+  status (curated/legacy) is **protected**: later provider or photo data never
+  overwrites it. Only new products and `*_unverified` provider records are
+  written.
+- A photo save naming a product (`requestedProductId`) whose barcode differs
+  returns `product_identity_mismatch` and writes nothing.
+
+**Provider and DSLD saves link their label ingredients (13 December 2026,
+migration `20261213200000`).** Add to Stack for a catalogue product reads
+`product_active_ingredients`, which only photo saves used to write, so a
+product saved from Go-UPC, Open Food Facts, EAN-Search or DSLD showed its
+ingredients but failed with "does not have linked active ingredients yet".
+This affected the released app too (it saved Go-UPC products itself) and any
+later scan or search of such a product. The RPC now links the ingredients the
+same save stored:
+- only when `persist-go-upc-product` marks them as label data
+  (`linkLabelIngredients`); AI-researched text is never linked;
+- only names matching exactly one catalogue supplement (name or alias,
+  ignoring "(as ...)" forms); unknown or ambiguous names stay unlinked;
+- doses as stated: DSLD doses `verified` and `per_serving`; provider listing
+  doses `unverified` (shown, excluded from benefit scoring);
+- never on protected records, never replacing rows from photos or research,
+  and without duplicates on retries.
+Existing records are not backfilled: their ingredient lists may have come from
+AI research and can't be told apart from label data. For a scanned product
+with no linked rows the app now offers label photos instead of the error
+(`features/scanner/addToStackReadiness.js`).
+
+**`persist-go-upc-product`**
+- Callers: internal (service-role or internal key) and signed-in members.
+  Guests and the anon key get `401`. An internal call must name the member it
+  acts for (`onBehalfOfUserId`), whose quota applies; without it, `403`.
+- A member's product data is never trusted: DSLD labels are re-fetched from
+  NIH by `dsldId` and saved only if the label's barcode matches; Open Food
+  Facts products are re-fetched; Go-UPC, EAN-Search and Healthcare API
+  submissions are declined with `200 {persisted:false, code:"unverified_source"}`.
+- Quotas: per member 20 per 10 minutes and 80 a day; across everyone 500 a day
+  (`PERSIST_PRODUCT_GLOBAL_DAILY_LIMIT`). Auth or quota outages save nothing.
+- Paid AI ingredient research is off unless `PERSIST_AI_ENRICHMENT_ENABLED=true`.
+  When on: retail barcode types only, 5 per 10 minutes and 20 a day per
+  member, 100 a day in total (`PERSIST_AI_ENRICHMENT_GLOBAL_DAILY_LIMIT`), and
+  one durable claim per product (`claim_scan_ingredient_research`), so a retry
+  or equivalent barcode spelling can't bill twice.
+- Images are kept only from `go-upc.s3.amazonaws.com` and Open Food Facts.
+
+**`scan-barcode`**: after a provider finds a product, the server saves its own
+copy through `persist-go-upc-product` (internal call for the member, up to
+3.5 s) and returns it as `persisted`. A failed or slow save never affects the
+scan. The current app uses that record instead of sending the product back.
+
+**`resolve-supplement-product`**: saves only what the server fetched itself
+(the DSLD label, or Go-UPC data whose barcode matches), for the member.
+
+**`scan-supplement-photos`**
+- Signed-in members only (guests `401`), as before.
+- After a usable extraction, the product is saved through the RPC above, from
+  the server's own reading of the photos, so every app version gets a product
+  id it can add to the Stack (owner decision, 12 December 2026). Any failure,
+  mismatch or protected record still returns the extracted ingredients; the
+  scan succeeds and counts once.
+- The scan is recorded as successful **with the exact body sent**, after the
+  save: a retry after a dropped response returns the same answer (same product
+  id) with no OCR, model or catalogue work.
+- Classification, naming, score refresh and review follow-ups are best-effort
+  after a successful write. Errors are generic, with a request ID.
+
+**`process-photo-rescue-reviews` / `queue-missing-active-ingredients`**: scans
+only queue review candidates; paid supplement research is never started from
+a scan (`research-pending-supplements` is an operator job). Queued names must
+come from the product's own master row.
+
+**`search-barcode-with-openai`**: retired. Returns its former empty result
+with no AI call and no writes; stays deployed for June-August 2026 builds.
+
+**`ai-supplement`**: refusals stay refusals (no keyword rescue). App data is
+cleaned and sent only inside `<tracked_data>` in a user message; only system
+messages hold instructions. The evidence catalogue is loaded on the server
+(public data only, cached 10 minutes). RevenueCat timeouts give "try again"
+(503), never "not Premium". Errors and logs carry no model output, prompts,
+health data or secrets.
+
+**App (JavaScript only, no native change)**: uses `scan-barcode`'s `persisted`
+record; DSLD saves wait up to 6 s (the server re-reads NIH); barcode
+equivalence uses `_shared/barcode-identity.js`.
+
+### 11.2 Trade-offs and known limitations
+
+- **Released builds, Go-UPC/EAN-Search products**: those builds look these up
+  on the device and ask the server to save them; that is now declined. The
+  product still shows, but it has no catalogue id, so Add to Stack asks the
+  member to pick a catalogue item. The new build gets server-saved records.
+- **Photo saves**: a signed-in member could still deliberately attach wrong
+  photos to a barcode that has no protected record (as before Phase 0),
+  limited by the photo quota (4 per 10 minutes, 30 a day) and scan
+  allowances. The first photo save marks it `photo_verified`, after which
+  photos can't change it; correct bad records in the SQL editor.
+- **Guests**: guest scans show results but aren't saved.
+- **AI chat**: a genuine question the model wrongly refuses now stays refused.
+  Not measured against the live model (no paid calls in review); watch
+  feedback.
+- **AI enrichment off / no automatic research**: some provider products arrive
+  without ingredients; members get the label-photo option instead.
+- **Global save cap**: an abuser with several accounts could use the 500 a day
+  shared cap, pausing catalogue saves (not scanning) until the next day.
+
+### 11.3 Outstanding risk: provider keys in released apps
+
+The October build calls Go-UPC and EAN-Search directly, so their keys can be
+extracted. Rotating them now would break those lookups for that build, so
+rotation waits until the new release has enough adoption. Until then: watch
+Go-UPC usage weekly (fixed monthly allowance), check EAN-Search for a plan cap
+or alerts, and set an OpenAI project budget. Then rotate both keys and remove
+`EXPO_PUBLIC_GO_UPC_API_KEY` and `EXPO_PUBLIC_EAN_SEARCH_TOKEN` from `.env`.
+
+### 11.4 Deployment order
+
+1. Check: `npm run check:migrations`, `npm run test:db` and
+   `npm run test:db:production-defaults` (both pass, including the two race
+   checks), `supabase migration list` (only `20261212161539` and
+   `20261213200000` pending).
+2. Migrations: `supabase db push` (applies both, in order).
+3. Optional secrets (defaults are safe): `PERSIST_PRODUCT_GLOBAL_DAILY_LIMIT`,
+   `PERSIST_AI_ENRICHMENT_GLOBAL_DAILY_LIMIT`; leave
+   `PERSIST_AI_ENRICHMENT_ENABLED` unset.
+4. `persist-go-upc-product` **and** `resolve-supplement-product` together
+   (the deployed resolver doesn't name the member, so its saves are refused
+   by the new persist function until it is updated).
+5. `scan-barcode`, `scan-supplement-photos`, `search-barcode-with-openai`,
+   `ai-supplement`, `process-photo-rescue-reviews`,
+   `queue-missing-active-ingredients`.
+6. Not needed now: functions that only share changed modules (`account-access`,
+   `premium-content`, `stacks-discovery`, `profile-avatar`,
+   `enrich-product-image`, `lookup-apple-account`, `search-supplement-products`)
+   keep their deployed bundles. The changes are compatible, so their next
+   routine deploy picks them up.
+7. The app build, after step 5.
+
+**Privileges under production's defaults (checked 14 December 2026).** On
+the hosted project, tables and functions the `postgres` role creates in
+`public` get ALL / EXECUTE for `anon`, `authenticated` and `service_role`, and
+PostgreSQL gives `PUBLIC` EXECUTE on new functions (read-only check of
+production). Both migrations replace those defaults explicitly:
+`persist_scan_catalogue_product`, `claim_scan_ingredient_research` and
+`scan_catalogue_link_key` are executable by their owner and `service_role`
+only (no `PUBLIC`, `anon` or `authenticated`); all three are security invoker
+with an empty `search_path`. `scan_ingredient_research_claims` has RLS on, no
+policies, nothing for `PUBLIC`, `anon` or `authenticated`, and only SELECT
+and INSERT for `service_role` (its revoke now includes `service_role`, so the
+hosted default ALL doesn't leave it UPDATE, DELETE or TRUNCATE). It has no
+sequence. `supabase/tests/phase0_privileges_test.sql` checks this, and
+`--production-defaults` runs the suite with the hosted defaults in the
+disposable database. Calls as `anon` and `authenticated` are refused (42501).
+
+### 11.5 Rollback
+
+Prefer a forward fix: rolling back reintroduces the original weaknesses (open
+catalogue writes, trusted app data, keyword refusal rewriting, AI barcode
+search, internal error details). Roll back only the function that misbehaves.
+
+| Function | Production source | Notes |
+|----------|-------------------|-------|
+| `persist-go-upc-product` | `f7f92e4` | Roll back `scan-barcode` and `resolve-supplement-product` with it. Reopens unverified saves. |
+| `scan-barcode` | `f7f92e4` | Old `scan-barcode` doesn't save; the new app then gets no `persisted` record (no product id for provider finds). |
+| `scan-supplement-photos` | `f7f92e4` | Writes without protected-record checks; returns internal error text. |
+| `ai-supplement` | `09f81be` | Brings back keyword refusal rewriting and app data in system prompts. |
+| `search-barcode-with-openai` | `09f81be` | Re-enables paid AI lookups and catalogue writes from old builds; prefer leaving it retired. |
+| `resolve-supplement-product`, `process-photo-rescue-reviews`, `queue-missing-active-ingredients` | `f7f92e4` | Verified 14 December 2026 (read-only): the live source matches `f7f92e4` and each is still at its verified deployed version. Recheck if any is deployed again before Phase 0. |
+
+Deploy from a separate worktree at the reference, so the function's own
+`_shared` files come with it (`ai-supplement` needs `09f81be`'s RevenueCat,
+auth and quota modules). The migrations can stay: older functions don't use
+them. To undo only the ingredient linking, follow the rollback note at the top
+of `20261213200000_link_scan_catalogue_ingredients.sql` (recreate the function
+with `create or replace` from the `20261212161539` body plus its revoke and
+grant lines; a plain re-run of that file fails because the function exists). Leftover secrets are
+harmless.

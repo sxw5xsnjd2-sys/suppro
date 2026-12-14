@@ -1433,7 +1433,7 @@ test("canonical persistence receives the validated row set without a hidden dose
   );
   assert.match(
     source,
-    /replaceCanonicalRows\(\{[\s\S]*?rowsToInsert:\s*resolvedIngredients\.rows,[\s\S]*?masterRows:\s*resolvedIngredients\.activeRows/u
+    /const activeIngredients = buildMasterActiveIngredients\(resolvedIngredients\.activeRows\);[\s\S]*?rpc\("persist_scan_catalogue_product"[\s\S]*?rows: resolvedIngredients\.rows, activeIngredients/u
   );
 });
 

@@ -467,14 +467,14 @@ test("emits anonymous row lifecycle IDs and dispositions without row content", (
 test("propagates the same safe trace context through headers", () => {
   const headers = new Headers(
     getLatencyTraceHeaders({
-      traceId: "external:example-trace",
+      traceId: "external_product_selection:00000000-0000-4000-8000-000000000001",
       flow: "external_product_selection",
       action: "select_external_product",
     })
   );
 
   assert.deepEqual(readLatencyTraceContext(headers), {
-    traceId: "external:example-trace",
+    traceId: "external_product_selection:00000000-0000-4000-8000-000000000001",
     flow: "external_product_selection",
     action: "select_external_product",
   });
@@ -484,7 +484,7 @@ test("edge request stages and response preserve the incoming trace ID", async ()
   const events = [];
   const request = {
     headers: new Headers({
-      "x-trace-id": "photo_improvement:incoming-example",
+      "x-trace-id": "photo_improvement:00000000-0000-4000-8000-000000000002",
       "x-latency-flow": "photo_improvement",
       "x-latency-action": "improve_with_photos",
     }),
@@ -509,13 +509,13 @@ test("edge request stages and response preserve the incoming trace ID", async ()
   );
   assert.equal(
     events.every(
-      (event) => event.traceId === "photo_improvement:incoming-example"
+      (event) => event.traceId === "photo_improvement:00000000-0000-4000-8000-000000000002"
     ),
     true
   );
   assert.equal(
     response.headers.get("x-trace-id"),
-    "photo_improvement:incoming-example"
+    "photo_improvement:00000000-0000-4000-8000-000000000002"
   );
 });
 
@@ -536,4 +536,13 @@ test("edge telemetry failure cannot change a successful response", async () => {
 
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "workflow-result");
+});
+
+test("edge trace headers cannot add free text to logs or responses", () => {
+  const result = readLatencyTraceContext(new Headers({
+    "x-trace-id": "private note", "x-latency-flow": "private context", "x-latency-action": "private action",
+  }), { flow: "barcode_scan", action: "resolve_unknown_barcode" });
+  assert.equal(result.flow, "barcode_scan");
+  assert.equal(result.action, "resolve_unknown_barcode");
+  assert.doesNotMatch(JSON.stringify(result), /private/);
 });

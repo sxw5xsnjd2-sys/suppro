@@ -41,8 +41,8 @@ import {
   getEffectiveEntries,
   getMetricSource,
 } from "@/features/health/selectors";
-import { getAccessTokenOrCreateSession } from "@src/lib/supabase";
-import { fetchPremiumContent } from "@src/data/premiumContentApi";
+import { supabase } from "@src/lib/supabase";
+import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
 import { normalizeEdgeFunctionError } from "@src/lib/edgeFunctionErrors";
 import { SUPABASE_URL } from "@src/lib/runtimeConfig";
 import {
@@ -51,154 +51,40 @@ import {
 } from "@src/lib/aiChatResponse";
 
 const CHAT_WINDOW_DAYS = 30;
+const EMPTY_MESSAGES = [];
+// The question field's outline, left to right: grey on the rounded sides,
+// blending to white within each curve so the top and bottom edges are white
+// all the way along.
+const COMPOSER_OUTLINE_RADIUS = 27;
+// The outer part of each rounded end that stays solid grey before blending.
+const COMPOSER_OUTLINE_BLACK = 1;
+const COMPOSER_OUTLINE_GREY = "#9E9E9E";
+const COMPOSER_OUTLINE_COLORS = [
+  COMPOSER_OUTLINE_GREY,
+  COMPOSER_OUTLINE_GREY,
+  "#FFFFFF",
+  "#FFFFFF",
+  COMPOSER_OUTLINE_GREY,
+  COMPOSER_OUTLINE_GREY,
+];
+
+function getComposerOutlineLocations(width) {
+  if (!(width > COMPOSER_OUTLINE_RADIUS * 2)) {
+    return [0, 0.03, 0.08, 0.92, 0.97, 1];
+  }
+  const black = COMPOSER_OUTLINE_BLACK / width;
+  const corner = COMPOSER_OUTLINE_RADIUS / width;
+  return [0, black, corner, 1 - corner, 1 - black, 1];
+}
+
 const MAX_CONTEXT_ENTRIES = 200;
 const MAX_CONVERSATION_MESSAGES = 12;
-const MAX_SUPPLEMENTS_PER_BENEFIT = 5;
 const SUGGESTED_PROMPTS = [
   "What did I miss this week?",
   "How consistent has my supplement routine been?",
   "Summarize my adherence trend",
   "Any supplements I haven't logged today?",
 ];
-const BENEFIT_TONE_RANK = {
-  gold: 0,
-  silver: 1,
-  bronze: 2,
-};
-
-function buildEvidenceCatalog(rows) {
-  const byBenefit = {};
-  const benefitRoutes = {};
-  const bySupplement = {};
-  const normalizedRows = (rows ?? [])
-    .filter((row) => row && row.id)
-    .map((row, index) => {
-      const fallbackBenefitName = Array.isArray(row.supplement_benefits)
-        ? row.supplement_benefits.find(
-            (item) => typeof item?.supplement_name === "string"
-          )?.supplement_name
-        : null;
-
-      const name =
-        typeof row.name === "string" && row.name.trim()
-          ? row.name.trim()
-          : typeof fallbackBenefitName === "string" &&
-            fallbackBenefitName.trim()
-          ? fallbackBenefitName.trim()
-          : null;
-
-      const benefitEntries = Array.isArray(row.supplement_benefits)
-        ? row.supplement_benefits
-            .map((item) => {
-              const label =
-                typeof item?.label === "string" ? item.label.trim() : "";
-              const rankingScore = Number.isFinite(item?.score)
-                ? item.score
-                : Number.isFinite(item?.benefit_score)
-                ? item.benefit_score
-                : Number.isFinite(item?.ranking_score)
-                ? item.ranking_score
-                : null;
-
-              if (!label) return null;
-
-              return {
-                label,
-                rankingScore,
-                icon: item?.icon ?? null,
-              };
-            })
-            .filter(Boolean)
-        : [];
-
-      return {
-        id: row.id,
-        sourceIndex: index,
-        name,
-        evidenceScore:
-          typeof row.evidence_score === "number" &&
-          Number.isFinite(row.evidence_score)
-            ? row.evidence_score
-            : null,
-        benefits: benefitEntries.map((item) => item.label),
-        benefitEntries,
-      };
-    })
-    .filter((row) => typeof row.name === "string" && row.name);
-
-  normalizedRows.forEach((row) => {
-    bySupplement[row.id] = {
-      id: row.id,
-      name: row.name,
-      evidenceScore: row.evidenceScore,
-      benefits: row.benefits,
-    };
-
-    row.benefitEntries.forEach((benefit) => {
-      if (!byBenefit[benefit.label]) byBenefit[benefit.label] = [];
-      byBenefit[benefit.label].push({
-        id: row.id,
-        name: row.name,
-        evidenceScore: row.evidenceScore,
-        rankingScore: benefit.rankingScore,
-        icon: benefit.icon,
-        sourceIndex: row.sourceIndex,
-      });
-    });
-  });
-
-  Object.keys(byBenefit).forEach((benefit) => {
-    benefitRoutes[benefit] = `/benefit-ranking?label=${encodeURIComponent(
-      benefit
-    )}`;
-    byBenefit[benefit] = byBenefit[benefit]
-      .sort((a, b) => {
-        const rankingDelta = (b.rankingScore ?? -1) - (a.rankingScore ?? -1);
-        if (rankingDelta !== 0) {
-          return rankingDelta;
-        }
-
-        const toneDelta =
-          (BENEFIT_TONE_RANK[a.icon] ?? Number.MAX_SAFE_INTEGER) -
-          (BENEFIT_TONE_RANK[b.icon] ?? Number.MAX_SAFE_INTEGER);
-        if (toneDelta !== 0) {
-          return toneDelta;
-        }
-
-        const evidenceDelta = (b.evidenceScore ?? -1) - (a.evidenceScore ?? -1);
-        if (evidenceDelta !== 0) {
-          return evidenceDelta;
-        }
-
-        const nameDelta = String(a.name).localeCompare(String(b.name));
-        if (nameDelta !== 0) {
-          return nameDelta;
-        }
-
-        return (a.sourceIndex ?? 0) - (b.sourceIndex ?? 0);
-      })
-      .slice(0, MAX_SUPPLEMENTS_PER_BENEFIT);
-  });
-
-  const topOverall = normalizedRows
-    .slice()
-    .sort((a, b) => (b.evidenceScore ?? -1) - (a.evidenceScore ?? -1))
-    .slice(0, 12)
-    .map((row) => ({
-      id: row.id,
-      name: row.name,
-      evidenceScore: row.evidenceScore,
-      benefits: row.benefits,
-    }));
-
-  return {
-    topOverall,
-    byBenefit,
-    benefitRoutes,
-    bySupplement,
-  };
-}
-
 function toISODate(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -240,7 +126,6 @@ function buildChatStatsInput(
   healthEntries,
   healthMetrics,
   sourceSettings,
-  evidenceCatalog
 ) {
   const today = toISODate(new Date());
   const startDate = addDays(today, -(CHAT_WINDOW_DAYS - 1));
@@ -253,7 +138,7 @@ function buildChatStatsInput(
   periodDates.forEach((date) => {
     const dayTakenMap = takenTimesByDate?.[date] ?? {};
     const plannedSupplements = (supplements ?? []).filter((supplement) =>
-      isSupplementScheduledOnDate(supplement, date)
+      isSupplementScheduledOnDate(supplement, date),
     );
     planned += plannedSupplements.length;
     plannedSupplements.forEach((supplement) => {
@@ -324,8 +209,7 @@ function buildChatStatsInput(
     supplements: supplementContext,
     healthMetrics: metricsContext,
     healthEntries: recentEntries,
-    evidenceCatalog,
-  };
+    };
 }
 
 function MessageBubble({ message }) {
@@ -363,6 +247,7 @@ export function AiChatScreen({ presentation = "screen" }) {
   const isTab = presentation === "tab";
   const { height: windowHeight } = useWindowDimensions();
   const [composerHeight, setComposerHeight] = useState(0);
+  const [composerOutlineWidth, setComposerOutlineWidth] = useState(0);
   const [keyboardInset, setKeyboardInset] = useState(0);
   const supplements = useSupplementsStore((s) => s.supplements);
   const takenTimesByDate = useSupplementsStore((s) => s.takenTimesByDate);
@@ -370,7 +255,8 @@ export function AiChatScreen({ presentation = "screen" }) {
   const healthMetrics = useHealthStore((s) => s.metrics);
   const sourceSettings = useHealthStore((s) => s.sourceSettings);
 
-  const messages = useChatStore((s) => s.messages);
+  const chatAccountId = useAccountAccessStore((s) => s.accountId);
+  const messages = useChatStore((s) => chatAccountId && s.ownerAccountId === chatAccountId ? s.messages : EMPTY_MESSAGES);
   const status = useChatStore((s) => s.status);
   const error = useChatStore((s) => s.error);
   const addMessage = useChatStore((s) => s.addMessage);
@@ -379,12 +265,6 @@ export function AiChatScreen({ presentation = "screen" }) {
 
   const [draft, setDraft] = useState("");
   const [clearConfirmVisible, setClearConfirmVisible] = useState(false);
-  const [evidenceCatalog, setEvidenceCatalog] = useState({
-    topOverall: [],
-    byBenefit: {},
-    benefitRoutes: {},
-    bySupplement: {},
-  });
   const scrollRef = useRef(null);
   const safeBackAction = useMemo(
     () =>
@@ -392,7 +272,7 @@ export function AiChatScreen({ presentation = "screen" }) {
         canGoBack: typeof router.canGoBack === "function" && router.canGoBack(),
         fallbackHref: "/",
       }),
-    []
+    [],
   );
 
   useEffect(() => {
@@ -411,54 +291,15 @@ export function AiChatScreen({ presentation = "screen" }) {
         healthEntries,
         healthMetrics,
         sourceSettings,
-        evidenceCatalog
-      ),
+            ),
     [
       supplements,
       takenTimesByDate,
       healthEntries,
       healthMetrics,
       sourceSettings,
-      evidenceCatalog,
-    ]
+        ],
   );
-
-  useEffect(() => {
-    if (!hasActiveAccess) {
-      setEvidenceCatalog({
-        topOverall: [],
-        byBenefit: {},
-        benefitRoutes: {},
-        bySupplement: {},
-      });
-      return;
-    }
-
-    let active = true;
-
-    fetchPremiumContent("evidence_catalog")
-      .then(({ data, error: queryError }) => {
-        if (!active) return;
-        if (queryError) {
-          console.error(
-            "Failed to load supplement evidence catalog",
-            queryError
-          );
-          setEvidenceCatalog({
-            topOverall: [],
-            byBenefit: {},
-            benefitRoutes: {},
-            bySupplement: {},
-          });
-          return;
-        }
-        setEvidenceCatalog(buildEvidenceCatalog(data ?? []));
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [hasActiveAccess]);
 
   useEffect(() => {
     requestAnimationFrame(() => {
@@ -491,11 +332,11 @@ export function AiChatScreen({ presentation = "screen" }) {
 
     const frameSubscription = Keyboard.addListener(
       frameEvent,
-      handleKeyboardChange
+      handleKeyboardChange,
     );
     const hideSubscription = Keyboard.addListener(
       hideEvent,
-      handleKeyboardHide
+      handleKeyboardHide,
     );
 
     return () => {
@@ -513,90 +354,103 @@ export function AiChatScreen({ presentation = "screen" }) {
     router.replace(safeBackAction.href);
   }, [safeBackAction]);
 
-  const sendQuestion = useCallback(async (questionInput) => {
-    if (!requireSubscriptionAccess("ai_chat")) {
-      return;
-    }
-
-    const question = String(questionInput ?? "").trim();
-    if (!question || status === "loading") return;
-
-    setDraft("");
-    addMessage({ role: "user", content: question });
-    setStatus("loading");
-
-    try {
-      if (!SUPABASE_URL) {
-        throw new Error("Missing EXPO_PUBLIC_SUPABASE_URL");
+  const sendQuestion = useCallback(
+    async (questionInput) => {
+      if (!requireSubscriptionAccess("ai_chat")) {
+        return;
       }
 
-      const conversation = messages
-        .filter((item) => item.role === "user" || item.role === "assistant")
-        .slice(-MAX_CONVERSATION_MESSAGES)
-        .map((item) => ({
-          role: item.role,
-          content: item.content,
-        }));
+      const question = String(questionInput ?? "").trim();
+      if (!question || status === "loading") return;
 
-      const accessToken = await getAccessTokenOrCreateSession();
+      const accountId = useAccountAccessStore.getState().accountId;
+      if (!accountId || !useChatStore.persist.hasHydrated() || useChatStore.getState().ownerAccountId !== accountId) return;
+      setDraft("");
+      addMessage({ role: "user", content: question });
+      setStatus("loading");
+      const sentMessage = useChatStore.getState().messages.at(-1);
+      const isCurrentRequest = () => useAccountAccessStore.getState().accountId === accountId &&
+        useChatStore.getState().messages.includes(sentMessage);
 
-      const response = await fetch(
-        `${SUPABASE_URL}/functions/v1/ai-supplement`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${accessToken}`,
-          },
-          body: JSON.stringify({
-            mode: "chat",
-            question,
-            conversation,
-            stats: chatStatsInput,
-          }),
+      try {
+        if (!SUPABASE_URL) {
+          throw new Error("AI chat is unavailable right now. Please try again.");
         }
-      );
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        const normalizedError = normalizeEdgeFunctionError({
-          status: response.status,
-          responseText: errorText,
-          retryAfterHeader: response.headers.get("Retry-After"),
-          fallbackMessage: "AI chat is unavailable right now. Please try again.",
-          unauthorizedMessage: "Please sign in to use AI chat.",
-          serviceUnavailableMessage:
-            "AI chat is unavailable right now. Please try again.",
-        });
-        throw new Error(normalizedError.message);
+        const conversation = messages
+          .filter((item) => item.role === "user" || item.role === "assistant")
+          .slice(-MAX_CONVERSATION_MESSAGES)
+          .map((item) => ({
+            role: item.role,
+            content: item.content,
+          }));
+
+        const { data } = await supabase.auth.getSession();
+        if (!isCurrentRequest()) return;
+        if (!data.session?.access_token || data.session.user.id !== accountId) throw new Error("Please sign in to use AI chat.");
+        const accessToken = data.session.access_token;
+
+        const response = await fetch(
+          `${SUPABASE_URL}/functions/v1/ai-supplement`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              mode: "chat",
+              question,
+              conversation,
+              stats: chatStatsInput,
+            }),
+          },
+        );
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          const normalizedError = normalizeEdgeFunctionError({
+            status: response.status,
+            responseText: errorText,
+            retryAfterHeader: response.headers.get("Retry-After"),
+            fallbackMessage:
+              "AI chat is unavailable right now. Please try again.",
+            unauthorizedMessage: "Please sign in to use AI chat.",
+            serviceUnavailableMessage:
+              "AI chat is unavailable right now. Please try again.",
+          });
+          throw new Error(normalizedError.message);
+        }
+
+        const result = await response.json();
+        if (!isCurrentRequest()) return;
+
+        const reply =
+          typeof result?.reply === "string"
+            ? sanitizeAiChatReply(result.reply)
+            : "";
+        if (!reply) throw new Error("AI response was empty.");
+
+        addMessage({ role: "assistant", content: reply });
+        setStatus("idle");
+      } catch (sendError) {
+        if (!isCurrentRequest()) return;
+        const message =
+          sendError instanceof Error && sendError.message
+            ? sendError.message
+            : "Chat is unavailable right now. Please try again.";
+        setStatus("error", message);
       }
-
-      const data = await response.json();
-
-      const reply =
-        typeof data?.reply === "string"
-          ? sanitizeAiChatReply(data.reply)
-          : "";
-      if (!reply) throw new Error("AI response was empty.");
-
-      addMessage({ role: "assistant", content: reply });
-      setStatus("idle");
-    } catch (sendError) {
-      console.error("AI chat request failed", sendError);
-      const message =
-        sendError instanceof Error && sendError.message
-          ? sendError.message
-          : "Chat is unavailable right now. Please try again.";
-      setStatus("error", message);
-    }
-  }, [
-    addMessage,
-    chatStatsInput,
-    requireSubscriptionAccess,
-    messages,
-    setStatus,
-    status,
-  ]);
+    },
+    [
+      addMessage,
+      chatStatsInput,
+      requireSubscriptionAccess,
+      messages,
+      setStatus,
+      status,
+    ],
+  );
 
   const sendMessage = useCallback(() => {
     sendQuestion(draft);
@@ -621,7 +475,7 @@ export function AiChatScreen({ presentation = "screen" }) {
       setDraft(prompt);
       sendQuestion(prompt);
     },
-    [sendQuestion]
+    [sendQuestion],
   );
 
   const isLoading = status === "loading";
@@ -667,16 +521,15 @@ export function AiChatScreen({ presentation = "screen" }) {
                         pressed && styles.backButtonPressed,
                       ]}
                     >
-                      <Ionicons
-                        name="chevron-back"
-                        size={21}
-                        color="#1E2C4A"
-                      />
+                      <Ionicons name="chevron-back" size={21} color="#1E2C4A" />
                     </Pressable>
                   </View>
                 )}
 
-                <View pointerEvents="none" style={styles.conversationHeaderTitleWrap}>
+                <View
+                  pointerEvents="none"
+                  style={styles.conversationHeaderTitleWrap}
+                >
                   <Text style={styles.conversationHeaderTitle}>Suppro AI</Text>
                 </View>
 
@@ -712,18 +565,12 @@ export function AiChatScreen({ presentation = "screen" }) {
                       pressed && styles.backButtonPressed,
                     ]}
                   >
-                    <Ionicons
-                      name="chevron-back"
-                      size={21}
-                      color="#1E2C4A"
-                    />
+                    <Ionicons name="chevron-back" size={21} color="#1E2C4A" />
                   </Pressable>
                 )
               }
               title={null}
-              titleAccessory={
-                null
-              }
+              titleAccessory={null}
               titleStyle={styles.headerTitle}
               bottomPadding={12}
             />
@@ -783,8 +630,8 @@ export function AiChatScreen({ presentation = "screen" }) {
                 </LinearGradient>
                 <Text style={styles.heroTitle}>Ask Suppro AI</Text>
                 <Text style={styles.heroSubtitle}>
-                  Get quick answers using your saved schedule, adherence history,
-                  and tracked health metrics.
+                  Get quick answers using your saved schedule, adherence
+                  history, and tracked health metrics.
                 </Text>
 
                 <View style={styles.promptStack}>
@@ -831,44 +678,60 @@ export function AiChatScreen({ presentation = "screen" }) {
             {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
             <View style={styles.composerRow}>
-              <View style={styles.composerField}>
-                <TextInput
-                  value={draft}
-                  onChangeText={setDraft}
-                  placeholder="Ask a question…"
-                  placeholderTextColor={appTheme.input.placeholder}
-                  multiline
-                  maxLength={700}
-                  style={styles.input}
-                  textAlignVertical="center"
-                  onFocus={() => {
-                    requestAnimationFrame(() => {
-                      scrollRef.current?.scrollToEnd({ animated: true });
-                    });
-                  }}
-                />
-                <Pressable
-                  onPress={sendMessage}
-                  disabled={!canSend}
-                  accessibilityRole="button"
-                  accessibilityLabel="Send message"
-                  style={({ pressed }) => [
-                    styles.sendButton,
-                    !canSend && styles.sendButtonDisabled,
-                    pressed && canSend && styles.sendButtonPressed,
-                  ]}
-                >
-                  {isLoading ? (
-                    <Text style={styles.sendButtonText}>…</Text>
-                  ) : (
-                    <Ionicons
-                      name="arrow-up"
-                      size={18}
-                      color={canSend ? "#FFFFFF" : appTheme.colors.textMuted}
-                    />
-                  )}
-                </Pressable>
-              </View>
+              {/* The outline: black at the sides, blending to white along
+                  the top and bottom (a 1pt gradient ring around the pill). */}
+              <LinearGradient
+                onLayout={(event) => {
+                  const nextWidth = event.nativeEvent.layout.width;
+                  if (nextWidth !== composerOutlineWidth) {
+                    setComposerOutlineWidth(nextWidth);
+                  }
+                }}
+                colors={COMPOSER_OUTLINE_COLORS}
+                locations={getComposerOutlineLocations(composerOutlineWidth)}
+                start={{ x: 0, y: 0.5 }}
+                end={{ x: 1, y: 0.5 }}
+                style={styles.composerOutline}
+              >
+                <View style={styles.composerField}>
+                  <TextInput
+                    value={draft}
+                    onChangeText={setDraft}
+                    placeholder="Ask a question…"
+                    placeholderTextColor={appTheme.input.placeholder}
+                    multiline
+                    maxLength={700}
+                    style={styles.input}
+                    textAlignVertical="center"
+                    onFocus={() => {
+                      requestAnimationFrame(() => {
+                        scrollRef.current?.scrollToEnd({ animated: true });
+                      });
+                    }}
+                  />
+                  <Pressable
+                    onPress={sendMessage}
+                    disabled={!canSend}
+                    accessibilityRole="button"
+                    accessibilityLabel="Send message"
+                    style={({ pressed }) => [
+                      styles.sendButton,
+                      !canSend && styles.sendButtonDisabled,
+                      pressed && canSend && styles.sendButtonPressed,
+                    ]}
+                  >
+                    {isLoading ? (
+                      <Text style={styles.sendButtonText}>…</Text>
+                    ) : (
+                      <Ionicons
+                        name="arrow-up"
+                        size={18}
+                        color={canSend ? "#FFFFFF" : appTheme.colors.textMuted}
+                      />
+                    )}
+                  </Pressable>
+                </View>
+              </LinearGradient>
             </View>
           </View>
         </View>
@@ -889,28 +752,28 @@ export function AiChatScreen({ presentation = "screen" }) {
           />
           <View style={styles.confirmModalContent}>
             <PrimaryCard style={styles.confirmModalCard}>
-            <Text style={styles.confirmModalTitle}>
-              Are you sure you want to clear your chat history?
-            </Text>
-            <Text style={styles.confirmModalBody}>
-              This removes the current conversation from this device.
-            </Text>
-            <View style={styles.confirmModalActions}>
-              <AppButton
-                label="Cancel"
-                onPress={closeClearConfirmation}
-                variant="overlay"
-                size="sm"
-                style={styles.confirmModalButton}
-              />
-              <AppButton
-                label="Clear"
-                onPress={confirmClearMessages}
-                variant="primary"
-                size="sm"
-                style={styles.confirmModalButton}
-              />
-            </View>
+              <Text style={styles.confirmModalTitle}>
+                Are you sure you want to clear your chat history?
+              </Text>
+              <Text style={styles.confirmModalBody}>
+                This removes the current conversation from this device.
+              </Text>
+              <View style={styles.confirmModalActions}>
+                <AppButton
+                  label="Cancel"
+                  onPress={closeClearConfirmation}
+                  variant="overlay"
+                  size="sm"
+                  style={styles.confirmModalButton}
+                />
+                <AppButton
+                  label="Clear"
+                  onPress={confirmClearMessages}
+                  variant="primary"
+                  size="sm"
+                  style={styles.confirmModalButton}
+                />
+              </View>
             </PrimaryCard>
           </View>
         </View>
@@ -1162,7 +1025,6 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingHorizontal: 14,
     paddingBottom: 20,
-    backgroundColor: "#E7E1DD",
   },
   composerCardFloating: {
     position: "absolute",
@@ -1180,6 +1042,12 @@ const styles = StyleSheet.create({
   },
   composerRow: {
     width: "100%",
+  },
+  // 1pt along the top and bottom; a hairline at the sides.
+  composerOutline: {
+    paddingVertical: 1,
+    paddingHorizontal: StyleSheet.hairlineWidth,
+    borderRadius: COMPOSER_OUTLINE_RADIUS,
   },
   composerField: {
     flexDirection: "row",

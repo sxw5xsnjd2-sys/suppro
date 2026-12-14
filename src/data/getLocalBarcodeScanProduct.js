@@ -1,3 +1,4 @@
+import { catalogueBarcodeCandidates } from "../../supabase/functions/_shared/barcode-identity.js";
 import { supabase } from "@src/lib/supabase";
 import { logScanTiming } from "@/features/scanner/scanTiming";
 import { normalizeIngredientDose } from "@/features/supplements/doseNormalization";
@@ -39,15 +40,7 @@ function getSupplementMasterSourceStatusVerbose(verificationStatus) {
 
 function buildBarcodeLookupCandidates(barcode, barcodeType) {
   const normalizedBarcode = normalizeBarcode(barcode, barcodeType);
-  const candidates = [normalizedBarcode];
-
-  if (/^\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(`0${normalizedBarcode}`);
-  } else if (/^0\d{12}$/.test(normalizedBarcode)) {
-    candidates.push(normalizedBarcode.slice(1));
-  }
-
-  return Array.from(new Set(candidates.filter(Boolean)));
+  return catalogueBarcodeCandidates(normalizedBarcode, barcodeType);
 }
 
 function getIngredientDisplayName(ingredient) {

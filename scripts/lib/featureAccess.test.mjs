@@ -125,10 +125,18 @@ test("with the monthly additions used up, the message uses the server's limit an
     scanAccess: { status: "exhausted", remaining: 0, limit: 3 },
   });
   assert.equal(result.kind, "limit_reached");
-  assert.match(result.message, /already added 10 products/u);
-  assert.match(result.message, /This scan didn't use one of your free scans\./u);
-  assert.match(result.message, /from 1 January, or with SUPPRO Premium/u);
+  assert.equal(result.title, "Photo recovery limit reached");
+  assert.equal(
+    result.message,
+    "You've used all 10 free photo recoveries this month. Your free recoveries reset on 1 January. SUPPRO Premium has no monthly limit on scans or photo recoveries."
+  );
   assert.doesNotMatch(result.message, /won't use one of your free scans/u);
+
+  // Without the server's figures nothing is guessed.
+  assert.equal(
+    describeProductAddition({ recovery: { status: "recovery_limit", recoveries: null } }).message,
+    "You've used all your free photo recoveries this month. Your free recoveries reset next month. SUPPRO Premium has no monthly limit on scans or photo recoveries."
+  );
 
   // Another limit from the server is shown as given, never a hard-coded 10.
   assert.match(
@@ -136,7 +144,7 @@ test("with the monthly additions used up, the message uses the server's limit an
       recovery: { status: "recovery_limit", recoveries: { limit: 4, used: 4 } },
       scanAccess: FREE_SCANS,
     }).message,
-    /already added 4 products/u
+    /used all 4 free photo recoveries this month/u
   );
 });
 
@@ -160,7 +168,10 @@ test("the addition allowance stays hidden until someone past it tries to add a p
     scanner.indexOf("const handleTakePictures = () => {"),
     scanner.indexOf("const handleManualBarcodeSubmit")
   );
-  assert.match(handler, /if \(additionLimitReached\) \{\s*Alert\.alert\("Monthly limit for adding products", productAddition\.message/u);
+  assert.match(
+    handler,
+    /if \(additionLimitReached\) \{\s*Alert\.alert\(productAddition\.title, productAddition\.message, \[\s*\{ text: "Not now", style: "cancel" \},\s*\{ text: "See SUPPRO Premium", onPress: \(\) => openSubscriptionPaywall\(\) \},/u
+  );
   assert.doesNotMatch(scanner, /label="See SUPPRO Premium"/u);
   // Nothing else in the app reads the server's addition allowance.
   for (const path of [

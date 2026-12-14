@@ -261,6 +261,7 @@ export function resolveOnboardingPaywallViewState({
   isPresentingPaywall = false,
   isIdentitySyncing = false,
   configurationError = "",
+  purchasesUnavailable = false,
   hasCurrentOffering = false,
   hasPaywallPackages = false,
   hasDismissedPaywall = false,
@@ -291,7 +292,23 @@ export function resolveOnboardingPaywallViewState({
     };
   }
 
-  if (!isReady || isLoading || isRefreshing || isIdentitySyncing) {
+  // This build can't sell Premium (no RevenueCat key or no purchases
+  // module): RevenueCat will never become ready, so say so at once rather
+  // than waiting for it.
+  if (purchasesUnavailable) {
+    return {
+      status: "purchases_unavailable",
+      isBusy: false,
+      showActivity: false,
+      showPurchaseButton: false,
+      showRestoreButton: false,
+      showRetryButton: false,
+      shouldAutoContinue: false,
+      shouldRouteToSettings: false,
+    };
+  }
+
+  if (isLoading || isRefreshing || isIdentitySyncing) {
     return {
       status: "checking_access",
       isBusy: true,
@@ -330,6 +347,10 @@ export function resolveOnboardingPaywallViewState({
     };
   }
 
+  // A failed setup or status check leaves RevenueCat not ready for good (it
+  // only becomes ready after a successful check), so the error is shown as
+  // soon as nothing is loading, before the not-ready wait below. Waiting
+  // first kept the spinner up until the screen's timeout.
   if (hasConfigurationError) {
     return {
       status: "configuration_error",
@@ -340,6 +361,19 @@ export function resolveOnboardingPaywallViewState({
       showRetryButton: true,
       shouldAutoContinue: false,
       shouldRouteToSettings,
+    };
+  }
+
+  if (!isReady) {
+    return {
+      status: "checking_access",
+      isBusy: true,
+      showActivity: true,
+      showPurchaseButton: false,
+      showRestoreButton: false,
+      showRetryButton: false,
+      shouldAutoContinue: false,
+      shouldRouteToSettings: false,
     };
   }
 
@@ -392,6 +426,26 @@ export function resolveOnboardingPaywallViewState({
     shouldAutoContinue: false,
     shouldRouteToSettings: false,
   };
+}
+
+// Wording for the in-app paywall screen. Set-up and SDK messages (API keys,
+// native modules, RevenueCat internals) are for logs and diagnostics, never
+// for members: they get a plain message they can act on (Try again or
+// Close). Store messages about a purchase (e.g. a declined payment) are
+// already written for members and pass through.
+export const PAYWALL_LOAD_ERROR_MESSAGE =
+  "We couldn't load SUPPRO Premium right now. Please check your connection and try again.";
+export const PURCHASES_UNAVAILABLE_MESSAGE =
+  "Purchases aren't available in this version of SUPPRO.";
+const TECHNICAL_PAYWALL_ERROR_PATTERN =
+  /revenuecat|expo_public|api[ _-]?key|native module|configur|\bsdk\b|initiali[sz]|undefined|exception|\bnull\b/iu;
+
+export function toMemberPaywallErrorMessage(message) {
+  const text = typeof message === "string" ? message.trim() : "";
+  if (!text || TECHNICAL_PAYWALL_ERROR_PATTERN.test(text)) {
+    return PAYWALL_LOAD_ERROR_MESSAGE;
+  }
+  return text;
 }
 
 export function resolveBackNavigationAction({

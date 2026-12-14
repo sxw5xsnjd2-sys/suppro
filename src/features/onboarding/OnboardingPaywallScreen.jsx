@@ -20,9 +20,12 @@ import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import { AppButton } from "@/components/common/ui";
 import { useRevenueCat } from "@/features/subscriptions/RevenueCatProvider";
 import {
+  PURCHASES_UNAVAILABLE_MESSAGE,
   resolveBackNavigationAction,
   resolveOnboardingPaywallViewState,
+  toMemberPaywallErrorMessage,
 } from "@/features/subscriptions/accessPolicy";
+import { PREMIUM_BENEFITS } from "@/features/subscriptions/premiumBenefits";
 import { setSubscriptionPaywallRouteActive } from "@/features/subscriptions/useSubscriptionAccess";
 import { appTheme, typography } from "@/theme";
 import { markOnboardingPremiumComplete } from "@src/lib/onboarding";
@@ -34,7 +37,7 @@ const MISSING_OFFERING_ERROR_MESSAGE =
 const MISSING_PACKAGE_ERROR_MESSAGE =
   "No subscription package is available right now. Please try again.";
 const PAYWALL_UNAVAILABLE_ERROR_MESSAGE =
-  "The RevenueCat paywall could not be presented.";
+  "SUPPRO Premium couldn't open right now. Please try again.";
 const PAYWALL_LOADING_TIMEOUT_MS = 15000;
 const REOPEN_PAYWALL_LABEL = "Continue Suppro Premium";
 
@@ -126,9 +129,11 @@ export default function OnboardingPaywallScreen({
     isPresentingPaywall,
     isIdentitySyncing,
     configurationError: sdkConfigurationError,
+    purchasesUnavailable,
     statusCheckError,
     actionError,
     refreshState,
+    retryConfiguration,
     presentPremiumPaywall,
     currentOffering,
     lapsedOffering,
@@ -163,6 +168,7 @@ export default function OnboardingPaywallScreen({
         isPresentingPaywall,
         isIdentitySyncing,
         configurationError,
+        purchasesUnavailable,
         hasCurrentOffering: Boolean(paywallOffering),
         hasPaywallPackages,
         hasDismissedPaywall: !usesEmbeddedPaywall && hasAttemptedPaywall,
@@ -180,6 +186,7 @@ export default function OnboardingPaywallScreen({
       originParam,
       paywallOffering,
       premiumActive,
+      purchasesUnavailable,
       usesEmbeddedPaywall,
     ],
   );
@@ -236,6 +243,21 @@ export default function OnboardingPaywallScreen({
       isCompletingRef.current = false;
     }
   }, [returnsToApp, returnsToLogin]);
+
+  // Close: back to the screen underneath (origin=app), or on to the account
+  // step the offer came before. Every state of this screen offers it.
+  const leavePaywall = useCallback(() => {
+    if (!returnsToApp) {
+      continueToAccount();
+      return;
+    }
+    const action = resolveBackNavigationAction({
+      canGoBack: router.canGoBack(),
+      fallbackHref: "/",
+    });
+    if (action.type === "back") router.back();
+    else router.replace(action.href);
+  }, [continueToAccount, returnsToApp]);
 
   // Premium buttons elsewhere don't open the fallback paywall again while
   // this one is showing.
@@ -377,31 +399,35 @@ export default function OnboardingPaywallScreen({
     originParam,
   ]);
 
+  // Runs RevenueCat's setup again if it failed, otherwise re-checks the
+  // status (as before). Either way the screen shows activity, then the
+  // paywall or this error again.
   const handleRetry = useCallback(() => {
     setTimedOutStatus("");
     setHasAttemptedPaywall(false);
-    refreshState({
-      invalidateCustomerInfo: true,
-      silent: false,
-      syncPurchases: true,
-    }).catch(() => null);
-  }, [refreshState]);
+    Promise.resolve(retryConfiguration()).catch(() => null);
+  }, [retryConfiguration]);
 
   const spinnerTimedOut = Boolean(timedOutStatus);
   const statusErrorMessage = getPaywallStateErrorMessage(viewState.status);
   const errorMessage =
     (spinnerTimedOut ? getPaywallTimeoutMessage(timedOutStatus) : "") ||
-    embeddedPaywallError ||
-    (usesEmbeddedPaywall && !uiAvailable
-      ? PAYWALL_UNAVAILABLE_ERROR_MESSAGE
-      : "") ||
-    actionError ||
-    configurationError ||
-    statusErrorMessage ||
-    SUBSCRIPTION_STATUS_ERROR_MESSAGE;
+    toMemberPaywallErrorMessage(
+      embeddedPaywallError ||
+        (usesEmbeddedPaywall && !uiAvailable
+          ? PAYWALL_UNAVAILABLE_ERROR_MESSAGE
+          : "") ||
+        actionError ||
+        configurationError ||
+        statusErrorMessage ||
+        SUBSCRIPTION_STATUS_ERROR_MESSAGE,
+    );
 
+  const showPurchasesUnavailable =
+    viewState.status === "purchases_unavailable";
   const showError =
-    spinnerTimedOut ||
+    !showPurchasesUnavailable &&
+    (spinnerTimedOut ||
     (!viewState.showActivity &&
       !viewState.shouldAutoContinue &&
       Boolean(
@@ -410,7 +436,7 @@ export default function OnboardingPaywallScreen({
         statusErrorMessage ||
         embeddedPaywallError ||
         (usesEmbeddedPaywall && !uiAvailable),
-      ));
+      )));
 
   if (
     usesEmbeddedPaywall &&
@@ -462,7 +488,36 @@ export default function OnboardingPaywallScreen({
     <View style={styles.fill}>
       <BackdropScreen scrollable={false}>
         <View style={styles.screen}>
-          {showError ? (
+          {showPurchasesUnavailable ? (
+            // Shown at once in builds that can't sell Premium (no
+            // RevenueCat key or purchases module): what Premium includes,
+            // why it can't be bought here, and a way out. No purchase or
+            // restore buttons, since neither can work.
+            <View style={styles.errorState}>
+              <Text style={styles.errorTitle}>SUPPRO Premium</Text>
+              <View style={styles.benefitList}>
+                {PREMIUM_BENEFITS.map((benefit) => (
+                  <View key={benefit} style={styles.benefitRow}>
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={18}
+                      color={appTheme.colors.accentInk}
+                    />
+                    <Text style={styles.benefitText}>{benefit}</Text>
+                  </View>
+                ))}
+              </View>
+              <Text style={styles.bodyText}>{PURCHASES_UNAVAILABLE_MESSAGE}</Text>
+              <AppButton
+                label={isOnboardingOffer ? "Continue without Premium" : "Close"}
+                variant="primary"
+                size="md"
+                onPress={leavePaywall}
+                style={styles.retryButton}
+                textStyle={styles.retryButtonText}
+              />
+            </View>
+          ) : showError ? (
             <View style={styles.errorState}>
               <Text style={styles.errorTitle}>{errorMessage}</Text>
               <AppButton
@@ -487,7 +542,16 @@ export default function OnboardingPaywallScreen({
                   style={styles.retryButton}
                   textStyle={styles.retryButtonText}
                 />
-              ) : null}
+              ) : (
+                <AppButton
+                  label="Close"
+                  variant="ghost"
+                  size="md"
+                  onPress={leavePaywall}
+                  style={styles.retryButton}
+                  textStyle={styles.retryButtonText}
+                />
+              )}
             </View>
           ) : viewState.status === "paywall_dismissed" ? (
             <View style={styles.errorState}>
@@ -506,14 +570,7 @@ export default function OnboardingPaywallScreen({
                   label="Not now"
                   variant="ghost"
                   size="md"
-                  onPress={() => {
-                    const action = resolveBackNavigationAction({
-                      canGoBack: router.canGoBack(),
-                      fallbackHref: "/",
-                    });
-                    if (action.type === "back") router.back();
-                    else router.replace(action.href);
-                  }}
+                  onPress={leavePaywall}
                   style={styles.retryButton}
                   textStyle={styles.retryButtonText}
                 />
@@ -522,6 +579,18 @@ export default function OnboardingPaywallScreen({
           ) : (
             <View style={styles.loadingState}>
               <ActivityIndicator size="small" />
+              {!isOnboardingOffer ? (
+                // Loading is bounded (the screen times out to Try again),
+                // but leaving never has to wait for it.
+                <AppButton
+                  label="Close"
+                  variant="ghost"
+                  size="md"
+                  onPress={leavePaywall}
+                  style={styles.retryButton}
+                  textStyle={styles.retryButtonText}
+                />
+              ) : null}
             </View>
           )}
         </View>
@@ -573,6 +642,7 @@ const styles = StyleSheet.create({
     minHeight: 120,
     alignItems: "center",
     justifyContent: "center",
+    gap: 16,
   },
   errorState: {
     width: "100%",
@@ -591,6 +661,29 @@ const styles = StyleSheet.create({
     minHeight: 52,
     minWidth: 160,
     borderRadius: 18,
+  },
+  benefitList: {
+    alignSelf: "stretch",
+    gap: 10,
+  },
+  benefitRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  benefitText: {
+    flex: 1,
+    fontSize: 15,
+    lineHeight: 21,
+    fontFamily: typography.fontFamily.body,
+    color: appTheme.colors.textPrimary,
+  },
+  bodyText: {
+    fontSize: 15,
+    lineHeight: 21,
+    fontFamily: typography.fontFamily.body,
+    color: appTheme.colors.textSecondary,
+    textAlign: "center",
   },
   retryButtonText: {
     fontSize: 16,

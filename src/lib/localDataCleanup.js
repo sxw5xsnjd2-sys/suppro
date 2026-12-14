@@ -1,6 +1,7 @@
 export const SUPPLEMENTS_STORAGE_KEY_PREFIX = "supplement-store";
 export const HEALTH_STORAGE_KEY = "health-store";
 export const CHAT_STORAGE_KEY = "suppro.chatStore.v1";
+export const MEMBER_CHAT_STORAGE_KEY = "suppro.chatStore.v2";
 export const HEART_FLAGS_STORAGE_KEY = "supplement-heart-flags";
 export const AI_SUMMARY_CACHE_STORAGE_KEY = "suppro.stats.aiSummary.v1";
 export const RECENT_SUPPLEMENT_SEARCHES_STORAGE_KEY =
@@ -68,6 +69,7 @@ function buildCleanupStorageKeys({
     ...uniqueKeys(accountScopedSupplementStoreKeys),
     HEALTH_STORAGE_KEY,
     CHAT_STORAGE_KEY,
+    ...uniqueKeys(storageKeys).filter((key) => key === MEMBER_CHAT_STORAGE_KEY),
     HEART_FLAGS_STORAGE_KEY,
     AI_SUMMARY_CACHE_STORAGE_KEY,
     RECENT_SUPPLEMENT_SEARCHES_STORAGE_KEY,

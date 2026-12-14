@@ -1,3 +1,5 @@
+import { sameBarcode } from "./barcode-providers.js";
+import { buildVerifiedDsldBody, normalizeDsldLabelId } from "./persist-product-policy.js";
 import {
   buildProductEvidenceScoreData,
   scoreMatchedIngredientsForProduct,
@@ -10,7 +12,7 @@ import {
   mergeFederatedCandidates,
   normalizeFederatedCandidate,
   normalizeSearchBarcode,
-  sanitizeFederatedDiagnostic,
+
 } from "./federated-product-search-policy.js";
 
 const DSLD_BASE_URL = "https://api.ods.od.nih.gov/dsld/v9";
@@ -291,33 +293,6 @@ export function createFederatedProductProviders({
   };
 }
 
-function formatDsldServingSize(label: any) {
-  const serving = Array.isArray(label?.servingSizes) ? label.servingSizes[0] : null;
-  if (!serving) return "";
-  return [serving?.minQuantity, trimString(serving?.unit)].filter((value) => value !== "" && value != null).join(" ");
-}
-
-function flattenDsldIngredients(rows: any[], result: any[] = []) {
-  (Array.isArray(rows) ? rows : []).forEach((row) => {
-    const quantities = Array.isArray(row?.quantity) && row.quantity.length ? row.quantity : [null];
-    quantities.forEach((quantity: any) => {
-      const dosageValue = Number(quantity?.quantity);
-      result.push({
-        name: firstString(row?.name, row?.ingredientGroup),
-        dosageValue: Number.isFinite(dosageValue) ? dosageValue : null,
-        dosageUnit: trimString(quantity?.unit) || null,
-        dosageDisplay: Number.isFinite(dosageValue) && trimString(quantity?.unit)
-          ? `${dosageValue} ${trimString(quantity.unit)}`
-          : null,
-        ingredientType: trimString(row?.category) || null,
-        parentBlend: null,
-      });
-    });
-    flattenDsldIngredients(row?.nestedRows, result);
-  });
-  return result.filter((row) => row.name);
-}
-
 async function fetchGoUpcBarcode(
   barcode: string,
   goUpcApiKey: string,
@@ -353,12 +328,14 @@ async function invokeExistingPersistence({
     method: "POST",
     headers: {
       Authorization: `Bearer ${serviceRoleKey}`,
+      apikey: serviceRoleKey,
       "Content-Type": "application/json",
       "x-trace-id": telemetry?.traceId || "",
       "x-latency-flow": telemetry?.flow || "external_product_selection",
       "x-latency-action": telemetry?.action || "select_external_product",
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(3500),
   });
   if (!response.ok) throw providerError(response);
   return await response.json();
@@ -377,6 +354,7 @@ export async function loadCanonicalProduct(adminSupabase: SupabaseClient, produc
 
 export async function resolveExternalCandidate({
   candidate,
+  userId,
   adminSupabase,
   supabaseUrl,
   serviceRoleKey,
@@ -388,80 +366,44 @@ export async function resolveExternalCandidate({
   }
 
   let descriptor: any = { ...candidate };
-  let usedGoUpcEnrichment = false;
   let persistencePayload: any = null;
+  let sourceId = "";
   if (candidate.provider === "dsld" || candidate.provider === "dsld_cache") {
-    const finishDsld = telemetry?.start?.("external_provider_call", {
-      provider: "dsld",
-    });
-    let label;
-    try {
-      label = await fetchJson(`${DSLD_BASE_URL}/label/${encodeURIComponent(candidate.providerStableId)}`, {
+    sourceId = normalizeDsldLabelId(candidate.providerStableId);
+    if (sourceId) {
+      const label = await fetchJson(`${DSLD_BASE_URL}/label/${sourceId}`, {
         headers: { accept: "application/json" },
       });
-      finishDsld?.({ found: Boolean(label), success: true });
-    } catch (error) {
-      finishDsld?.({ success: false, error });
-      throw error;
+      const rawCode = trimString(label?.upcSku);
+      const barcode = /^[0-9 -]+$/.test(rawCode) ? rawCode.replace(/[ -]/g, "") : rawCode;
+      if (barcode && (!candidate.barcode || sameBarcode(barcode, candidate.barcode)) &&
+          (!label.id || normalizeDsldLabelId(label.id) === sourceId)) {
+        persistencePayload = buildVerifiedDsldBody({ label, barcode, barcodeType: "" });
+      }
     }
-    const barcode = normalizeSearchBarcode(firstString(label?.upcSku, candidate.barcode));
-    const goPayload = barcode
-      ? await fetchGoUpcBarcode(barcode, goUpcApiKey, telemetry)
-      : null;
-    usedGoUpcEnrichment = Boolean(goPayload?.product);
-    const sourceIngredients = flattenDsldIngredients(label?.ingredientRows);
-    descriptor = {
-      ...candidate,
-      name: firstString(label?.fullName, candidate.name),
-      brand: firstString(label?.brandName, candidate.brand) || null,
-      barcode: barcode || null,
-      imageUrl: firstString(goPayload?.product?.imageUrl) || null,
-      servingSizeText: formatDsldServingSize(label) || null,
-      verificationStatus: "dsld_verified",
-      completenessStatus: sourceIngredients.length ? "complete" : "incomplete",
-      evidenceSnapshot: null,
-    };
-    if (barcode && sourceIngredients.length) {
+  } else if (candidate.provider === "ean_search" && candidate.barcode &&
+             sameBarcode(candidate.providerStableId, candidate.barcode)) {
+    const payload = await fetchGoUpcBarcode(candidate.barcode, goUpcApiKey, telemetry);
+    const productName = trimString(payload?.product?.name);
+    if (productName && sameBarcode(String(payload?.code ?? ""), candidate.barcode)) {
+      sourceId = candidate.barcode;
       persistencePayload = {
-        barcode,
-        barcodeType: barcode.length === 13 ? "ean13" : "upc_a",
-        productName: descriptor.name,
-        brand: descriptor.brand || "",
-        servingSizeText: descriptor.servingSizeText || "",
-        ingredientsText: "",
-        sourceIngredients,
-        imageUrl: descriptor.imageUrl || "",
-        source: "dsld",
-        exactBarcodeMatch: true,
-        dsldConfidence: "high",
-      };
-    }
-  } else if (candidate.provider === "ean_search") {
-    const goPayload = candidate.barcode
-      ? await fetchGoUpcBarcode(candidate.barcode, goUpcApiKey, telemetry)
-      : null;
-    usedGoUpcEnrichment = Boolean(goPayload?.product);
-    descriptor = {
-      ...candidate,
-      name: firstString(goPayload?.product?.name, candidate.name),
-      brand: firstString(goPayload?.product?.brand, candidate.brand) || null,
-      imageUrl: firstString(goPayload?.product?.imageUrl) || null,
-      completenessStatus: goPayload?.product ? "complete" : "incomplete",
-      evidenceSnapshot: null,
-    };
-    if (candidate.barcode) {
-      persistencePayload = {
-        barcode: candidate.barcode,
-        barcodeType: candidate.barcode.length === 13 ? "ean13" : "upc_a",
-        productName: descriptor.name,
-        brand: descriptor.brand || "",
-        ingredientsText: firstString(goPayload?.product?.ingredients?.text),
-        imageUrl: descriptor.imageUrl || "",
-        source: "ean_search",
+        barcode: sourceId, barcodeType: "", productName, source: "go_upc",
+        brand: trimString(payload.product.brand),
+        ingredientsText: firstString(payload.product.ingredients?.text, payload.product.ingredients),
+        imageUrl: trimString(payload.product.imageUrl),
       };
     }
   }
 
+  if (persistencePayload) {
+    descriptor = { ...descriptor, name: persistencePayload.productName, brand: persistencePayload.brand,
+      barcode: persistencePayload.barcode, imageUrl: persistencePayload.imageUrl || null,
+      servingSizeText: persistencePayload.servingSizeText || null, evidenceSnapshot: null,
+      verificationStatus: persistencePayload.source === "dsld" ? "dsld_verified" : "go_upc_unverified" };
+  } else {
+    descriptor = { ...descriptor, verificationStatus: "unverified", completenessStatus: "incomplete", evidenceSnapshot: null };
+  }
   if (!persistencePayload) {
     return normalizeFederatedCandidate(descriptor, candidate.provider);
   }
@@ -473,7 +415,7 @@ export async function resolveExternalCandidate({
     persisted = await invokeExistingPersistence({
       supabaseUrl,
       serviceRoleKey,
-      payload: persistencePayload,
+      payload: { ...persistencePayload, onBehalfOfUserId: userId },
       telemetry,
     });
     finishPersistence?.({ found: Boolean(persisted?.productId), success: true });
@@ -484,10 +426,7 @@ export async function resolveExternalCandidate({
   const canonicalProductId = trimString(persisted?.productId);
   if (!canonicalProductId) return normalizeFederatedCandidate(descriptor, candidate.provider);
 
-  const sourceRows = [
-    { provider: candidate.provider, stableId: candidate.providerStableId },
-    ...(usedGoUpcEnrichment ? [{ provider: "go_upc", stableId: candidate.barcode }] : []),
-  ].filter((source) => source.stableId);
+  const sourceRows = [{ provider: persistencePayload.source, stableId: sourceId }];
   const finishProvenance = telemetry?.start?.("provenance_writes", {
     provider: "supabase",
   });
@@ -496,10 +435,10 @@ export async function resolveExternalCandidate({
     .upsert(sourceRows.map((source) => ({
       source: source.provider,
       provider_stable_id: source.stableId,
-      normalized_barcode: candidate.barcode || null,
+      normalized_barcode: persistencePayload.barcode,
       canonical_product_id: canonicalProductId,
       source_metadata: { verificationStatus: descriptor.verificationStatus },
-    })), { onConflict: "source,provider_stable_id" });
+    })), { onConflict: "source,provider_stable_id", ignoreDuplicates: true });
   if (provenanceError) {
     finishProvenance?.({ success: false, error: provenanceError });
     throw provenanceError;
@@ -525,11 +464,11 @@ export async function resolveExternalCandidate({
     : canonical ?? resolvedDescriptor;
 }
 
-export function createFederatedDiagnosticLogger(functionName: string, secrets: string[]) {
+export function createFederatedDiagnosticLogger(functionName: string, _secrets: string[]) {
   return (stage: string, error: unknown) => {
     console.error(`[${functionName}] provider operation failed`, {
       stage,
-      message: sanitizeFederatedDiagnostic(error, secrets),
+      status: error instanceof Response ? error.status : undefined,
     });
   };
 }

@@ -110,6 +110,10 @@ export function createScanBarcodeHandler({
   grantRecovery,
   findCatalogProduct,
   lookupProviders,
+  // Optional. Saves a provider's product to the catalogue from the server's
+  // own copy (the app's copy is never trusted). Resolves to the saved record
+  // or null; a failure never affects the scan.
+  persistProviderProduct = null,
   corsHeaders = {},
   logger = console,
 }) {
@@ -170,13 +174,13 @@ export function createScanBarcodeHandler({
   async function tryGrantRecoveryAfterLookup({ userId, params, reason }) {
     try {
       const catalog = await findCatalogProduct(
-        buildBarcodeLookupCandidates(params.barcode)
+        buildBarcodeLookupCandidates(params.barcode, params.barcodeType)
       )
       if (catalog?.hasIngredients) return null
       const granted = await grantConfirmedRecovery({ userId, params, reason })
       return granted.rejected ? null : granted
     } catch (error) {
-      logger.error("[scan-barcode] recovery grant failed", error?.message)
+      logger.error("[scan-barcode] recovery grant failed")
       return null
     }
   }
@@ -193,7 +197,7 @@ export function createScanBarcodeHandler({
     try {
       auth = await authenticate(req.headers.get("Authorization"))
     } catch (error) {
-      logger.error("[scan-barcode] authentication failed", error?.message)
+      logger.error("[scan-barcode] authentication failed")
       return jsonResponse({ error: "Unauthorized" }, 401)
     }
     if (!auth?.ok || !auth.user?.id || auth.user.is_anonymous === true) {
@@ -219,7 +223,7 @@ export function createScanBarcodeHandler({
     try {
       quota = await enforceQuota(userId)
     } catch (error) {
-      logger.error("[scan-barcode] quota check threw", error?.message)
+      logger.error("[scan-barcode] quota check threw")
       quota = null
     }
     if (!quota?.ok) {
@@ -242,7 +246,7 @@ export function createScanBarcodeHandler({
       try {
         tier = await resolveTier(userId)
       } catch (error) {
-        logger.error("[scan-barcode] tier resolution threw", error?.message)
+        logger.error("[scan-barcode] tier resolution threw")
         tier = null
       }
       if (!tier?.ok) {
@@ -271,11 +275,12 @@ export function createScanBarcodeHandler({
       const metered = decision.metered === true
 
       if (action === SCAN_BARCODE_ACTIONS.BEGIN) {
+        if (decision.recovery) return jsonResponse({ status: "recovery", usage })
         if (alreadySucceeded) {
           return jsonResponse({ status: "succeeded", recovered: true, usage })
         }
         const catalog = await findCatalogProduct(
-          buildBarcodeLookupCandidates(params.barcode)
+          buildBarcodeLookupCandidates(params.barcode, params.barcodeType)
         )
         if (catalog?.hasIngredients && metered) {
           const rejected = await finalizeOrReject({
@@ -302,7 +307,7 @@ export function createScanBarcodeHandler({
           return jsonResponse({ status: alreadySucceeded ? "succeeded" : "unmetered", usage })
         }
         const catalog = await findCatalogProduct(
-          buildBarcodeLookupCandidates(params.barcode)
+          buildBarcodeLookupCandidates(params.barcode, params.barcodeType)
         )
         if (catalog?.hasIngredients) {
           return jsonResponse({ status: "not_eligible", reason: "catalog_product", usage })
@@ -353,13 +358,25 @@ export function createScanBarcodeHandler({
         params.purpose === "product" &&
         isPlainObject(decision.result?.product)
       ) {
+        let persisted = decision.result.persisted
+        if (!persisted?.productId) {
+          try {
+            const catalog = await findCatalogProduct(buildBarcodeLookupCandidates(params.barcode, params.barcodeType))
+            if (catalog?.productId) persisted = { productId: catalog.productId }
+          } catch { /* The finalized provider result is still available. */ }
+        }
         return jsonResponse({
           status: "found",
           recovered: true,
           provider: trimString(decision.result.provider) || null,
           product: decision.result.product,
+          ...(persisted?.productId ? { persisted } : {}),
           usage,
         })
+      }
+
+      if (decision.recovery) {
+        return jsonResponse({ status: "not_found", recovery: "recovery", usage })
       }
 
       const outcome = await lookupProviders({
@@ -368,27 +385,36 @@ export function createScanBarcodeHandler({
         purpose: params.purpose,
       })
       if (outcome?.status === "found") {
-        if (
-          metered &&
-          !alreadySucceeded &&
-          params.purpose === "product" &&
-          hasUsableLabelText(outcome.product)
-        ) {
-          const rejected = await finalizeOrReject({
-            userId,
-            params,
-            result: { provider: outcome.provider, product: outcome.product },
-          })
+        const isProduct = params.purpose === "product"
+        if (!isProduct) {
+          const { barcode, imageUrl, imageSourceUrl, imageProvider } = outcome.product
+          return jsonResponse({ status: "found", provider: outcome.provider,
+            product: { barcode, imageUrl, imageSourceUrl, imageProvider }, usage })
+        }
+        const hasLabel = hasUsableLabelText(outcome.product)
+        if (metered && !alreadySucceeded && hasLabel) {
+          const rejected = await finalizeOrReject({ userId, params,
+            result: { provider: outcome.provider, product: outcome.product } })
           if (rejected) return rejected
         }
-        const recovery =
-          metered && params.purpose === "product" && !hasUsableLabelText(outcome.product)
-            ? await tryGrantRecoveryAfterLookup({ userId, params, reason: "no_label_text" })
-            : null
+        const save = async () => {
+          if (!persistProviderProduct) return null
+          try {
+            return await persistProviderProduct({ userId, provider: outcome.provider, product: outcome.product,
+              barcode: params.barcode, barcodeType: params.barcodeType })
+          } catch { return null }
+        }
+        const [persisted, recovery] = await Promise.all([
+          save(),
+          metered && !hasLabel ? tryGrantRecoveryAfterLookup({ userId, params, reason: "no_label_text" }) : null,
+        ])
         return jsonResponse({
           status: "found",
           provider: outcome.provider,
           product: outcome.product,
+          ...(persisted && typeof persisted === "object" && persisted.productId
+            ? { persisted }
+            : {}),
           ...(recovery
             ? { recovery: recovery.status, recoveries: recovery.recoveries }
             : {}),
@@ -416,7 +442,7 @@ export function createScanBarcodeHandler({
         "provider_unavailable"
       )
     } catch (error) {
-      logger.error("[scan-barcode] request failed", { action, message: error?.message })
+      logger.error("[scan-barcode] request failed", { action })
       return failure("Something went wrong. Please try again.")
     }
   }

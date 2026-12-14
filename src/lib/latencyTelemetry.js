@@ -405,17 +405,19 @@ export function readLatencyTraceContext(headers, defaults = {}) {
     }
   };
 
-  const flow = cleanIdentifier(getHeader(FLOW_HEADER), defaults.flow || "operation", 64);
-  const action = cleanIdentifier(
-    getHeader(ACTION_HEADER),
-    defaults.action || "operation",
-    64
-  );
-  return {
-    traceId: normalizeLatencyTraceId(getHeader(TRACE_HEADER), flow),
-    flow,
-    action,
+  const operations = {
+    barcode_scan: "resolve_unknown_barcode",
+    external_product_selection: "select_external_product",
+    photo_improvement: "improve_with_photos",
+    product_persistence: "persist_external_product",
   };
+  const incoming = getHeader(FLOW_HEADER);
+  const flow = Object.hasOwn(operations, incoming) ? incoming : defaults.flow || "operation";
+  const action = operations[flow] ?? defaults.action ?? "operation";
+  const id = getHeader(TRACE_HEADER) ?? "";
+  const suffix = id.startsWith(flow + ":") ? id.slice(flow.length + 1) : "";
+  const generated = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suffix);
+  return { traceId: generated ? id : createLatencyTraceId(flow), flow, action };
 }
 
 export function createLatencyTrace({

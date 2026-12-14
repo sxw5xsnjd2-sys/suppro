@@ -102,8 +102,9 @@ function createScanHarness({
   providers = { status: "not_found", attempts: [] },
   quota = { ok: true },
   grantResult = { status: "recovery", usage: { used: 0, reserved: 0, remaining: 3 } },
+  persist = undefined,
 } = {}) {
-  const calls = { admit: [], finalize: [], release: [], providers: [], catalog: [], grant: [], tier: 0 };
+  const calls = { admit: [], finalize: [], release: [], providers: [], catalog: [], grant: [], persist: [], tier: 0 };
   const handler = createScanBarcodeHandler({
     authenticate: async () => ({ ok: true, user: { id: USER } }),
     enforceQuota: async () => quota,
@@ -137,6 +138,15 @@ function createScanHarness({
       calls.providers.push(args);
       return providers;
     },
+    ...(persist === undefined
+      ? {}
+      : {
+          persistProviderProduct: async (args) => {
+            calls.persist.push(args);
+            if (persist instanceof Error) throw persist;
+            return persist;
+          },
+        }),
     logger: silentLogger,
   });
   const send = async (body) => {
@@ -165,7 +175,7 @@ test("a catalogue hit is a successful scan, finalised by the server", async () =
     { userId: USER, operationId: OPERATION, resourceKey: `barcode:${BARCODE}`, isPremium: false },
   ]);
   assert.equal(calls.finalize.length, 1);
-  assert.deepEqual(calls.catalog, [[BARCODE]]);
+  assert.deepEqual(calls.catalog, [[BARCODE, "0" + BARCODE]]);
 });
 
 test("a catalogue product without ingredients keeps the reservation open for photo rescue", async () => {
@@ -411,7 +421,7 @@ test("retrying or reopening a recovery is idempotent and never charges", async (
   }
   assert.equal(open.calls.finalize.length, 0, "a recovery is never finalised as a scan");
   assert.equal(open.calls.grant.length, 0, "an open recovery isn't granted twice");
-  assert.equal(open.calls.providers.length, 1, "only the explicit lookup reached the providers");
+  assert.equal(open.calls.providers.length, 0, "open recovery must not trigger additional provider calls");
   // Leaving the flow releases it like any held scan.
   const released = await open.send({ action: "release", operationId: OPERATION });
   assert.equal(released.json.status, "released");
@@ -518,4 +528,44 @@ test("the app asks for the recovery and waits for it before sending photos", () 
   const api = readFileSync(new URL("../../src/data/scanBarcodeApi.js", import.meta.url), "utf8");
   assert.match(api, /action: "recover"/u);
   assert.doesNotMatch(api, /skipAllowance|free: true/u);
+});
+
+/* ---------- server-side catalogue saves (Phase 0) ---------- */
+const providerHit = {
+  status: "found",
+  provider: "go_upc",
+  product: { productName: "Magnesium 200", brand: "Example", ingredientsText: "Magnesium 200 mg" },
+};
+
+test("a provider hit is saved from the server's own copy and the record is returned", async () => {
+  const saved = { productId: "prod-1", displayName: "Example Magnesium 200", verificationStatus: "go_upc_unverified" };
+  const { calls, send } = createScanHarness({ providers: providerHit, persist: saved });
+  const { status, json } = await send(lookup);
+  assert.equal(status, 200);
+  assert.equal(json.status, "found");
+  assert.deepEqual(json.persisted, saved);
+  assert.equal(calls.persist.length, 1);
+  assert.equal(calls.persist[0].userId, USER);
+  assert.equal(calls.persist[0].provider, "go_upc");
+  assert.equal(calls.persist[0].product, providerHit.product, "the provider's product, not anything from the app");
+  assert.equal(calls.finalize.length, 1, "the scan is still finalised as before");
+});
+
+test("a failed or empty server save never affects the scan", async () => {
+  for (const persist of [new Error("persist down"), null, { persisted: false, code: "x" }]) {
+    const { send } = createScanHarness({ providers: providerHit, persist });
+    const { status, json } = await send(lookup);
+    assert.equal(status, 200);
+    assert.equal(json.status, "found");
+    assert.equal("persisted" in json, false);
+  }
+});
+
+test("image lookups and misses don't save anything", async () => {
+  const image = createScanHarness({ providers: providerHit, persist: { productId: "p" } });
+  await image.send({ ...lookup, purpose: "image" });
+  assert.equal(image.calls.persist.length, 0);
+  const miss = createScanHarness({ persist: { productId: "p" } });
+  await miss.send(lookup);
+  assert.equal(miss.calls.persist.length, 0);
 });

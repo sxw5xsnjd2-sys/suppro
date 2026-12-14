@@ -15,6 +15,9 @@ type EnforceEdgeFunctionQuotaArgs = {
   adminSupabase: any
   policyKey: string
   userId: string
+  // A configurable daily limit (for example a global cap set by a secret).
+  // Ignored unless it is a positive whole number.
+  dailyLimitOverride?: number
 }
 
 type EnforceEdgeFunctionQuotaResult =
@@ -38,11 +41,16 @@ export async function enforceEdgeFunctionQuota({
   adminSupabase,
   policyKey,
   userId,
+  dailyLimitOverride,
 }: EnforceEdgeFunctionQuotaArgs): Promise<EnforceEdgeFunctionQuotaResult> {
-  const policy = getEdgeFunctionQuotaPolicy(policyKey)
-  if (!policy) {
+  const basePolicy = getEdgeFunctionQuotaPolicy(policyKey)
+  if (!basePolicy) {
     throw new Error(`Unknown edge-function quota policy: ${policyKey}`)
   }
+  const policy =
+    Number.isInteger(dailyLimitOverride) && (dailyLimitOverride as number) > 0
+      ? { ...basePolicy, dailyLimit: dailyLimitOverride as number }
+      : basePolicy
 
   const { data, error } = await adminSupabase
     .rpc("enforce_edge_function_quota", {
@@ -58,7 +66,6 @@ export async function enforceEdgeFunctionQuota({
     console.error("[quota] failed to enforce edge-function quota", {
       functionName: policy.functionName,
       quotaKey: policy.quotaKey,
-      message: error.message,
     })
     return {
       ok: false,

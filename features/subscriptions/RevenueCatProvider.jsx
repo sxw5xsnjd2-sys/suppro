@@ -351,6 +351,12 @@ export function RevenueCatProvider({ children }) {
   const [actionError, setActionError] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [configurationMode, setConfigurationMode] = useState("missing");
+  // This build can't sell Premium at all: no RevenueCat API key for the
+  // platform, or no native purchases module (e.g. Expo Go). Retrying can't
+  // change that, so the paywall screen explains it at once instead of
+  // waiting. A key that is present but fails to configure is a
+  // configurationError only, and can be retried (retryConfiguration).
+  const [purchasesUnavailable, setPurchasesUnavailable] = useState(false);
   const [customerInfo, setCustomerInfo] = useState(null);
   const [offerings, setOfferings] = useState(null);
   const [appUserId, setAppUserId] = useState("");
@@ -362,6 +368,8 @@ export function RevenueCatProvider({ children }) {
   const [isOpeningCustomerCenter, setIsOpeningCustomerCenter] = useState(false);
 
   const hasConfiguredRef = useRef(false);
+  const configureRevenueCatRef = useRef(null);
+  const configurationPromiseRef = useRef(null);
   const latestCustomerInfoRef = useRef(null);
   const currentIdentifiedAppUserIdRef = useRef(null);
   const identitySyncPromiseRef = useRef(null);
@@ -1003,6 +1011,9 @@ export function RevenueCatProvider({ children }) {
 
       const selection = getRevenueCatApiKeySelection();
       setConfigurationMode(selection.mode);
+      setPurchasesUnavailable(
+        !revenueCatSdk.purchasesAvailable || !selection.apiKey,
+      );
 
       if (!revenueCatSdk.purchasesAvailable) {
         if (isMountedRef.current) {
@@ -1093,7 +1104,12 @@ export function RevenueCatProvider({ children }) {
       }
     };
 
-    configureRevenueCat();
+    // Kept so a failed setup can be retried from the paywall screen
+    // (retryConfiguration) without restarting the app.
+    configureRevenueCatRef.current = configureRevenueCat;
+    configurationPromiseRef.current = configureRevenueCat().finally(() => {
+      configurationPromiseRef.current = null;
+    });
 
     const {
       data: { subscription },
@@ -1112,6 +1128,33 @@ export function RevenueCatProvider({ children }) {
       }
     };
   }, [revenueCatSdk]);
+
+  // "Try again" on the paywall screen. If RevenueCat's setup failed (it was
+  // never configured) the setup runs again; once configured, the status is
+  // re-checked as before. A build without purchases has nothing to retry.
+  // Reads only refs, so the copy held by the context value stays correct.
+  const retryConfiguration = async () => {
+    if (hasConfiguredRef.current) {
+      return refreshState({
+        silent: false,
+        invalidateCustomerInfo: true,
+        syncPurchases: true,
+      }).catch(() => null);
+    }
+    if (
+      !revenueCatSdk.purchasesAvailable ||
+      !getRevenueCatApiKeySelection().apiKey
+    ) {
+      return null;
+    }
+    if (configurationPromiseRef.current) return configurationPromiseRef.current;
+    const configure = configureRevenueCatRef.current;
+    if (typeof configure !== "function") return null;
+    configurationPromiseRef.current = configure().finally(() => {
+      configurationPromiseRef.current = null;
+    });
+    return configurationPromiseRef.current;
+  };
 
   const restorePurchases = async () => {
     const unavailableMessage = getRevenueCatUnavailableMessage(
@@ -1546,6 +1589,7 @@ export function RevenueCatProvider({ children }) {
       isLoading,
       configurationMode,
       configurationError,
+      purchasesUnavailable,
       statusCheckError,
       actionError,
       actionMessage,
@@ -1570,6 +1614,7 @@ export function RevenueCatProvider({ children }) {
       isPresentingPaywall,
       isOpeningCustomerCenter,
       refreshState,
+      retryConfiguration,
       syncIdentityForCurrentSession,
       ensurePremiumAccess,
       purchaseYearly,
@@ -1584,6 +1629,7 @@ export function RevenueCatProvider({ children }) {
       appUserId,
       configurationError,
       configurationMode,
+      purchasesUnavailable,
       statusCheckError,
       currentOffering,
       customerInfo,

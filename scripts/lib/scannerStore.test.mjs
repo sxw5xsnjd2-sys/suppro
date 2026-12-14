@@ -223,8 +223,11 @@ return { useScannerStore };`
 
 // Stands in for the scan-barcode Edge Function: the same provider order
 // (Go-UPC, EAN-Search, Open Food Facts after Healthcare API) over the tests'
-// provider mocks. A miss is final only when no provider failed.
+// provider mocks. A miss is final only when no provider failed. A hit is
+// saved server-side (the tests' persistGoUpcProduct stands in for the
+// internal persist call) and returned as `persisted`.
 function createProviderCascade(overrides) {
+  const serverPersist = overrides.persistGoUpcProduct ?? (async () => null);
   const goUpc = overrides.fetchGoUpcProduct ?? (async () => null);
   const eanSearch = overrides.fetchEanSearchProduct ?? (async () => null);
   const openFoodFacts = overrides.fetchOpenFoodFactsProduct ?? (async () => null);
@@ -243,9 +246,13 @@ function createProviderCascade(overrides) {
       try {
         const product = await lookup(barcode, barcodeType);
         if (product) {
+          const found = { scanDataSource: provider, ...product };
+          const persisted =
+            purpose === "product" ? await serverPersist(found, barcodeType) : null;
           return {
-            product: { scanDataSource: provider, ...product },
+            product: found,
             provider,
+            persisted: persisted && persisted.productId ? persisted : null,
             finalized: purpose === "product" && Boolean(product.ingredientsText),
           };
         }

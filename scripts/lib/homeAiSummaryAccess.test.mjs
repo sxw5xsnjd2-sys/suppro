@@ -80,7 +80,13 @@ test("ai-supplement checks the Premium entitlement before any summary or chat wo
   const edge = read("supabase/functions/ai-supplement/index.ts");
   const entitlement = edge.indexOf("await assertActiveRevenueCatEntitlement({");
   assert.ok(entitlement > edge.indexOf("await authenticateSupabaseUser({"));
-  assert.match(edge.slice(entitlement), /^await assertActiveRevenueCatEntitlement\(\{\s*userId: authenticatedUserId,\s*\}\);\s*if \(!entitlementAccess\.ok\) \{\s*return jsonResponse\(entitlementAccess\.body, entitlementAccess\.status\);/u);
+  // Refused before any work: "not Premium" (403) as RevenueCat's check says,
+  // anything else as a generic "couldn't check" (Phase 0: no internals).
+  const gate = edge.slice(entitlement, edge.indexOf('if (mode === "chat")'));
+  assert.match(gate, /entitlementAccess\.ok === false/);
+  assert.match(gate, /entitlementAccess\.status === 403/);
+  assert.match(gate, /return jsonResponse\(entitlementAccess\.body, entitlementAccess\.status\)/);
+  assert.match(gate, /access_temporarily_unavailable/);
   assert.ok(entitlement < edge.indexOf('if (mode === "chat")'));
   assert.ok(entitlement < edge.indexOf("buildAiSummaryResponse("));
   assert.ok(entitlement < edge.indexOf("api.openai.com"));

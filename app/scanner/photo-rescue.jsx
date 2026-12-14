@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Linking,
   Pressable,
@@ -14,7 +15,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
 import { leaveScannerScreen } from "@/features/scanner/navigation";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
-import { METERED_FEATURES } from "@/features/subscriptions/featureAccess";
+import {
+  describeProductAddition,
+  METERED_FEATURES,
+} from "@/features/subscriptions/featureAccess";
 import { useScannerStore } from "@/features/scanner/store";
 import { appTheme, spacing, typography } from "@/theme";
 import {
@@ -22,6 +26,7 @@ import {
   getScannerFailureCategory,
   SCANNER_FAILURE_CATEGORIES,
   isScanQuotaExceededFailure,
+  isScanRecoveryLimitFailure,
 } from "@src/lib/scannerFailure";
 import {
   createLatencyTrace,
@@ -180,6 +185,7 @@ export function ScannerPhotoRescueScreen() {
   const currentScanSessionId = useScannerStore((state) => state.scanSessionId);
   const photoRescueStatus = useScannerStore((state) => state.photoRescueStatus);
   const photoRescueError = useScannerStore((state) => state.photoRescueError);
+  const scanRecovery = useScannerStore((state) => state.recovery);
   const enhanceScanWithPhotos = useScannerStore(
     (state) => state.enhanceScanWithPhotos,
   );
@@ -208,6 +214,32 @@ export function ScannerPhotoRescueScreen() {
     }
   }, [openSubscriptionPaywall, photoRescueError]);
 
+  // This month's free photo additions ran out while on this screen (the
+  // server answered when the photos were about to be sent): the same alert
+  // as the scanner's "Take pictures", once per refusal, worded by
+  // describeProductAddition from the server's answer. No photos were sent
+  // and nothing was charged.
+  const recoveryLimit = useMemo(
+    () =>
+      isScanRecoveryLimitFailure(photoRescueError)
+        ? describeProductAddition({
+            recovery: { ...scanRecovery, status: "recovery_limit" },
+          })
+        : null,
+    [photoRescueError, scanRecovery],
+  );
+  const recoveryLimitAlertedRef = useRef(null);
+  useEffect(() => {
+    if (!recoveryLimit || recoveryLimitAlertedRef.current === photoRescueError) {
+      return;
+    }
+    recoveryLimitAlertedRef.current = photoRescueError;
+    Alert.alert(recoveryLimit.title, recoveryLimit.message, [
+      { text: "Not now", style: "cancel" },
+      { text: "See SUPPRO Premium", onPress: () => openSubscriptionPaywall() },
+    ]);
+  }, [openSubscriptionPaywall, photoRescueError, recoveryLimit]);
+
   const permissionDenied = useMemo(() => {
     return (
       permission && !permission.granted && permission.status !== "undetermined"
@@ -223,8 +255,14 @@ export function ScannerPhotoRescueScreen() {
   const submitting = photoRescueStatus === "processing";
   const captureBusy = submitting || isCapturing;
   const visibleError = photoRescueError || captureError;
-  const errorPresentation =
-    photoRescueError && typeof photoRescueError === "object"
+  const errorPresentation = recoveryLimit
+    ? {
+        title: recoveryLimit.title,
+        message: recoveryLimit.message,
+        primaryLabel: "See SUPPRO Premium",
+        secondaryLabel: "Back",
+      }
+    : photoRescueError && typeof photoRescueError === "object"
       ? getPhotoRescueFailurePresentation(photoRescueError)
       : null;
   const visibleErrorMessage =
@@ -694,10 +732,12 @@ export function ScannerPhotoRescueScreen() {
                 label={errorPresentation?.primaryLabel || "Retake photos"}
                 variant="primary"
                 onPress={
-                  getScannerFailureCategory(photoRescueError) ===
-                  SCANNER_FAILURE_CATEGORIES.expiredScanSession
-                    ? restartScannerFlow
-                    : restartFlow
+                  recoveryLimit
+                    ? () => openSubscriptionPaywall()
+                    : getScannerFailureCategory(photoRescueError) ===
+                        SCANNER_FAILURE_CATEGORIES.expiredScanSession
+                      ? restartScannerFlow
+                      : restartFlow
                 }
               />
               <AppButton
