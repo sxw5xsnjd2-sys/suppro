@@ -58,6 +58,7 @@ function loadAccountCleanupModule(dependencies) {
       ""
     )
     .replace(/import \{ supabase \} from "\.\/supabase";\n/, "")
+    .replace(/import \{ normalizeEdgeFunctionInvokeError \} from "\.\/edgeFunctionErrors";\n/, "")
     .replace(
       /import \{\n(?:.|\n)*?SIGNUP_PROMPTED_STORAGE_KEY,\n\} from "\.\/onboarding";\n/,
       ""
@@ -90,6 +91,7 @@ function loadAccountCleanupModule(dependencies) {
     "parseNumericField",
     "parseWeightKg",
     "getAccountOnboardingStorageKeys",
+    "getOnboardingProfileDraftStorageKey",
     "ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY",
     "ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY",
     "QUESTIONNAIRE_STORAGE_KEY",
@@ -141,8 +143,10 @@ return {
             `suppro.onboarding.notificationsOffered.v1:account:${userId}`,
             `suppro.onboarding.newAccountSetup.v1:account:${userId}`,
             `suppro.onboarding.appleHealthConnectRequested.v1:account:${userId}`,
+            `suppro.onboarding.profileDraft.v1:account:${userId}`,
           ]
         : [],
+    (userId) => (userId ? `suppro.onboarding.profileDraft.v1:account:${userId}` : null),
     "suppro.onboarding.appleHealthCompleted.v1",
     "suppro.onboarding.appleHealthConnectRequested.v1",
     "suppro.onboarding.questionnaire.v1",
@@ -318,6 +322,7 @@ test("normal sign-out preserves account-scoped supplement data, clears global se
       "suppro.onboarding.signupPrompted.v1",
       "suppro.onboarding.appleHealthCompleted.v1",
       "suppro.onboarding.appleHealthConnectRequested.v1",
+      "suppro.onboarding.profileDraft.v1:account:user-a",
       "supplement-store",
       "health-store",
       "suppro.chatStore.v1",
@@ -372,6 +377,7 @@ test("delete-account sign-out also removes the deleted user's account-scoped sup
       "suppro.onboarding.signupCompleted.v1",
       "suppro.onboarding.appleHealthCompleted.v1",
       "suppro.onboarding.appleHealthConnectRequested.v1",
+      "suppro.onboarding.profileDraft.v1:account:user-a",
       "suppro.onboarding.appleHealthOffered.v2:account:user-a",
       "suppro.onboarding.notificationsOffered.v1:account:user-a",
       "suppro.onboarding.newAccountSetup.v1:account:user-a",
@@ -429,6 +435,7 @@ test("forceClearDeletedAccountLocalState removes auth storage, resets RevenueCat
       "suppro.onboarding.signupCompleted.v1",
       "suppro.onboarding.appleHealthCompleted.v1",
       "suppro.onboarding.appleHealthConnectRequested.v1",
+      "suppro.onboarding.profileDraft.v1:account:user-a",
       "suppro.onboarding.appleHealthOffered.v2:account:user-a",
       "suppro.onboarding.notificationsOffered.v1:account:user-a",
       "suppro.onboarding.newAccountSetup.v1:account:user-a",

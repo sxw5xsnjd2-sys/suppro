@@ -120,8 +120,10 @@ export const EDGE_FUNCTION_QUOTAS = {
     dailyLimitMessage:
       "Daily account check limit reached. Please try again tomorrow.",
   },
-  // Counts every barcode request (start, provider lookup, finish). The
-  // monthly free-scan allowance is separate and enforced in the database.
+  // Counts every barcode request (resolve, or start, provider lookup and
+  // finish for the fallback flow). The monthly free-scan allowance is
+  // separate and enforced in the database; paid provider lookups also have
+  // their own budget ("scan-provider-lookup").
   "scan-barcode": {
     quotaKey: "scan_barcode",
     functionName: "scan-barcode",
@@ -132,6 +134,39 @@ export const EDGE_FUNCTION_QUOTAS = {
       "Too many scans. Please wait a minute and try again.",
     dailyLimitMessage:
       "Daily scan limit reached. Please try again tomorrow.",
+  },
+  // Uncached NIH DSLD lookups per member (scan-barcode's server lookup; see
+  // _shared/dsld-guard.js). The hourly limit can be changed with
+  // SCAN_DSLD_ACCOUNT_HOURLY_LIMIT. A refusal only skips NIH for that scan:
+  // these messages are never shown.
+  "scan-dsld-lookup": {
+    quotaKey: "scan_dsld_lookup",
+    functionName: "scan-barcode",
+    shortWindowSeconds: 3600,
+    shortWindowLimit: 30,
+    dailyLimit: 240,
+    shortWindowMessage:
+      "Too many new products checked. Please wait and try again.",
+    dailyLimitMessage:
+      "Daily new product limit reached. Please try again tomorrow.",
+  },
+  // Paid provider lookups per member: the Healthcare API -> Go-UPC ->
+  // EAN-Search -> Open Food Facts cascade runs only for barcodes that are not
+  // in SUPPRO's catalogue or NIH's DSLD. Counted once per cascade (and per
+  // image lookup), whatever the action. Since one "resolve" request replaced
+  // begin + lookup, the per-request "scan-barcode" limit alone would allow
+  // twice the paid lookups it used to; this keeps paid usage bounded while
+  // catalogue scans stay unaffected.
+  "scan-provider-lookup": {
+    quotaKey: "scan_provider_lookup",
+    functionName: "scan-barcode",
+    shortWindowSeconds: 600,
+    shortWindowLimit: 30,
+    dailyLimit: 200,
+    shortWindowMessage:
+      "You've looked up a lot of new products in a short time. Please wait a few minutes and try again.",
+    dailyLimitMessage:
+      "You've reached today's limit for looking up new products. Please try again tomorrow.",
   },
   "premium-content": {
     quotaKey: "premium_content",

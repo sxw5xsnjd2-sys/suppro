@@ -7,7 +7,7 @@ import {
   syncAppleHealth,
 } from "./appleHealth";
 import { APPLE_HEALTH_ENTRY_SOURCE } from "./metricDefinitions";
-import { useHealthStore } from "./store";
+import { APPLE_HEALTH_IMPORT_VERSION, useHealthStore } from "./store";
 import { hasRequestedOnboardingAppleHealthConnect } from "@src/lib/onboarding";
 import { supabase } from "@src/lib/supabase";
 
@@ -103,7 +103,12 @@ async function syncAppleHealthIntoStore({
       await requestAppleHealthPermissions();
     }
 
-    const sinceDate = getAppleHealthSyncStartDate(state.lastSyncedAt);
+    const isReimport =
+      Boolean(state.lastSyncedAt) &&
+      state.appleHealthImportVersion !== APPLE_HEALTH_IMPORT_VERSION;
+    const sinceDate = getAppleHealthSyncStartDate(
+      isReimport ? null : state.lastSyncedAt
+    );
     const normalizedSinceDate = toLocalISODate(sinceDate);
     const syncResult = await syncAppleHealth({ since: sinceDate });
 
@@ -118,6 +123,7 @@ async function syncAppleHealthIntoStore({
     useHealthStore.getState().mergeAppleHealthEntries({
       ...syncResult,
       sinceDate: normalizedSinceDate,
+      isReimport,
     });
 
     return {

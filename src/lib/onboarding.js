@@ -1,6 +1,11 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { supabase } from "./supabase";
 import { canEnterAuthenticatedApp, hasNonAnonymousSession } from "./authState";
+import {
+  PRIVACY_CHOICES_VERSION,
+  hasRecordedEveryChoice,
+  loadPrivacyChoices,
+} from "@/features/privacy/privacyChoices";
 
 export const QUESTIONNAIRE_STORAGE_KEY = "suppro.onboarding.questionnaire.v1";
 export const ONBOARDING_DRAFT_STORAGE_KEY = "suppro.onboarding.draft.v1";
@@ -28,12 +33,25 @@ export const ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX =
 // The optional reminder (notification) offer, also once per account.
 export const ONBOARDING_NOTIFICATIONS_OFFERED_KEY_PREFIX =
   "suppro.onboarding.notificationsOffered.v1";
+// The optional privacy choices step ("Your privacy, your choice"). The
+// account's choices on the server decide: an account that has made every
+// choice under the current wording never sees it, on any device or after a
+// reinstall. This marker (per account, holding the wording version) only
+// saves asking the server again on this device, and stops the step repeating
+// here after "Continue with everything off". A new wording version asks again.
+export const ONBOARDING_PRIVACY_OFFERED_KEY_PREFIX =
+  "suppro.onboarding.privacyChoicesOffered.v1";
 // Set when an account is created on this device and cleared when its setup
 // finishes. The optional Apple Health and reminder steps belong to setting up
 // a new account only, so a returning member who logs in never repeats them,
 // and one account's progress can never skip or repeat another's.
 export const ONBOARDING_NEW_ACCOUNT_SETUP_KEY_PREFIX =
   "suppro.onboarding.newAccountSetup.v1";
+// Answers given so far on the profile screens, kept only on this device until
+// they're saved to the account, so closing the app doesn't lose them.
+// Removed once the profile is saved, on sign out and on account deletion.
+export const ONBOARDING_PROFILE_DRAFT_KEY_PREFIX =
+  "suppro.onboarding.profileDraft.v1";
 const ACCOUNT_SETUP_COMPLETIONS_TABLE = "account_setup_completions";
 // The supported age policy: SUPPRO is for adults (the former questionnaire
 // offered 18-24 upwards).
@@ -45,6 +63,7 @@ export const ONBOARDING_GATE_STATES = Object.freeze({
   NEEDS_PAYWALL: "needs_paywall",
   NEEDS_SIGNUP: "needs_signup",
   NEEDS_LOGIN: "needs_login",
+  NEEDS_PRIVACY: "needs_privacy",
   NEEDS_PROFILE: "needs_profile",
   NEEDS_APPLE_HEALTH: "needs_apple_health",
   NEEDS_NOTIFICATIONS: "needs_notifications",
@@ -328,6 +347,46 @@ export async function markOnboardingNotificationsOffered(userId) {
   notifyOnboardingGateChange();
 }
 
+export async function hasOfferedOnboardingPrivacy(userId) {
+  if (!userId) return true;
+  return (
+    (await AsyncStorage.getItem(
+      accountScopedKey(ONBOARDING_PRIVACY_OFFERED_KEY_PREFIX, userId)
+    )) === String(PRIVACY_CHOICES_VERSION)
+  );
+}
+
+// The member chose (Save preferences or Decline all) or continued after a
+// failed save: the step isn't shown again on this device. Never a consent.
+export async function markOnboardingPrivacyOffered(userId) {
+  await rememberPrivacyStepOffered(userId);
+  notifyOnboardingGateChange();
+}
+
+async function rememberPrivacyStepOffered(userId) {
+  if (!userId) return;
+  await AsyncStorage.setItem(
+    accountScopedKey(ONBOARDING_PRIVACY_OFFERED_KEY_PREFIX, userId),
+    String(PRIVACY_CHOICES_VERSION)
+  );
+}
+
+// Whether a signed-in account still needs the privacy step: not offered on
+// this device and not every choice recorded on the server. If the choices
+// can't be read (offline), the app isn't held up: the next launch asks again.
+export async function needsOnboardingPrivacyChoices(userId) {
+  if (!userId || (await hasOfferedOnboardingPrivacy(userId))) return false;
+  try {
+    if (!hasRecordedEveryChoice(await loadPrivacyChoices(userId, { retry: true }))) return true;
+    // Chosen on another device (or before a reinstall): remember it here.
+    await rememberPrivacyStepOffered(userId);
+    return false;
+  } catch (error) {
+    console.warn("Could not check privacy choices", error?.code ?? error?.message ?? error);
+    return false;
+  }
+}
+
 // Called from "Create account" before the account's setup is recorded, so the
 // optional setup steps follow sign-up. "Continue with Apple/Google" in create
 // mode can sign in an account that already exists; one that already finished
@@ -361,11 +420,34 @@ export async function isNewAccountSetupPending(userId) {
 export function getAccountOnboardingStorageKeys(userId) {
   if (typeof userId !== "string" || !userId.trim()) return [];
   return [
+    ONBOARDING_PRIVACY_OFFERED_KEY_PREFIX,
     ONBOARDING_APPLE_HEALTH_OFFERED_KEY_PREFIX,
     ONBOARDING_NOTIFICATIONS_OFFERED_KEY_PREFIX,
     ONBOARDING_NEW_ACCOUNT_SETUP_KEY_PREFIX,
     ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY,
+    ONBOARDING_PROFILE_DRAFT_KEY_PREFIX,
   ].map((prefix) => accountScopedKey(prefix, userId.trim()));
+}
+
+export function getOnboardingProfileDraftStorageKey(userId) {
+  return typeof userId === "string" && userId.trim()
+    ? accountScopedKey(ONBOARDING_PROFILE_DRAFT_KEY_PREFIX, userId.trim())
+    : null;
+}
+
+export async function loadOnboardingProfileDraft(userId) {
+  const key = getOnboardingProfileDraftStorageKey(userId);
+  return key ? parseStoredJson(await AsyncStorage.getItem(key)) : null;
+}
+
+export async function saveOnboardingProfileDraft(userId, draft) {
+  const key = getOnboardingProfileDraftStorageKey(userId);
+  if (key) await AsyncStorage.setItem(key, JSON.stringify(draft));
+}
+
+export async function clearOnboardingProfileDraft(userId) {
+  const key = getOnboardingProfileDraftStorageKey(userId);
+  if (key) await AsyncStorage.removeItem(key);
 }
 
 async function finishNewAccountSetup(userId) {
@@ -412,11 +494,34 @@ export function resolveLoggedOutOnboardingGateState({
   return ONBOARDING_GATE_STATES.NEEDS_INTRO;
 }
 
-// Signed in with a finished account: every account is asked only for missing
-// profile fields. An account created on this device then gets the optional
-// Apple Health (iOS) and reminder offers, once each. Returning members who log
-// in skip both. Nothing here involves a purchase.
+// The first-run onboarding screens a signed-out device may stay on: the slides
+// (no step) and the Premium offer before Create account. A device that has had
+// an account (NEEDS_LOGIN) starts at log in, but "Create account" there needs
+// the introduction first when this device hasn't completed it. The root gate
+// must let it through, or the member bounces back to log in and can never
+// create an account. app/login.jsx and app/_layout.jsx both rely on this.
+export function isSignedOutOnboardingRouteAllowed({
+  gateState,
+  stepParam,
+  originParam,
+}) {
+  const isIntro = !stepParam;
+  const isOffer = stepParam === "paywall" && originParam === "onboarding";
+
+  if (gateState === ONBOARDING_GATE_STATES.NEEDS_INTRO) return isIntro;
+  if (gateState === ONBOARDING_GATE_STATES.NEEDS_PAYWALL) return isOffer;
+  if (gateState === ONBOARDING_GATE_STATES.NEEDS_LOGIN) return isIntro || isOffer;
+  return false;
+}
+
+// Signed in with a finished account: first the optional privacy choices, for
+// any account that hasn't made them (right after "Create account", and once
+// for existing accounts), then any missing profile fields. An account created
+// on this device then gets the optional Apple Health (iOS) and reminder
+// offers, once each. Returning members who log in skip both. Nothing here
+// involves a purchase.
 export function resolveSignedInOnboardingGateState({
+  needsPrivacyChoices = false,
   missingProfileFields = [],
   isNewAccountSetup = false,
   requiresAppleHealthStep = false,
@@ -424,6 +529,7 @@ export function resolveSignedInOnboardingGateState({
   requiresNotificationsStep = false,
   hasOfferedNotifications = true,
 }) {
+  if (needsPrivacyChoices) return ONBOARDING_GATE_STATES.NEEDS_PRIVACY;
   if (missingProfileFields.length > 0) return ONBOARDING_GATE_STATES.NEEDS_PROFILE;
   if (!isNewAccountSetup) return ONBOARDING_GATE_STATES.COMPLETE;
   if (requiresAppleHealthStep && !hasOfferedAppleHealth) {
@@ -503,13 +609,15 @@ export async function getOnboardingGateState({
         console.warn("Could not check profile completeness", error?.code ?? error);
       }
 
-      const [isNewAccountSetup, hasOfferedAppleHealth, hasOfferedNotifications] =
+      const [isNewAccountSetup, hasOfferedAppleHealth, hasOfferedNotifications, needsPrivacyChoices] =
         await Promise.all([
           isNewAccountSetupPending(userId),
           hasOfferedOnboardingAppleHealth(userId),
           hasOfferedOnboardingNotifications(userId),
+          needsOnboardingPrivacyChoices(userId),
         ]);
       const state = resolveSignedInOnboardingGateState({
+        needsPrivacyChoices,
         missingProfileFields,
         isNewAccountSetup,
         requiresAppleHealthStep,

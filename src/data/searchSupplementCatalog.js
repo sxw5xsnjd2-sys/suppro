@@ -3,12 +3,25 @@ import {
   createCustomSupplementCatalogId,
   createSupplementProductCatalogId,
 } from "@/features/supplements/catalog";
-import { mergeCanonicalActiveIngredientResults } from "@/features/search/searchPolicy";
+import {
+  getSearchWords,
+  mergeCanonicalActiveIngredientResults,
+} from "@/features/search/searchPolicy";
 import { hasNonAnonymousUser } from "@src/lib/authState";
 import { supabase } from "@src/lib/supabase";
 
 function trimString(value) {
   return typeof value === "string" ? value.trim() : "";
+}
+
+const RESULT_LIMIT = 12;
+// Ingredient names are short and few: enough are read to put the best match
+// first before the list is cut to size.
+const INGREDIENT_READ_LIMIT = 60;
+
+// Every word, in any order.
+function matchingWords(query, column, words) {
+  return words.reduce((next, word) => next.ilike(column, `%${word}%`), query);
 }
 
 function withAbortSignal(query, signal) {
@@ -93,39 +106,48 @@ export async function searchLocalSupplementCatalog(
   query,
   { signal } = {},
 ) {
-  const trimmedQuery = trimString(query);
-  if (!trimmedQuery) {
+  const words = getSearchWords(query);
+  if (!words.length) {
     return { sections: [], sources: {} };
   }
 
-  const pattern = `%${trimmedQuery}%`;
   const activePromise = withAbortSignal(
-    supabase
-      .from("supplements")
-      .select("id, name, evidence_score, status")
-      .in("status", ["approved", "pending"])
-      .ilike("name", pattern)
+    matchingWords(
+      supabase
+        .from("supplements")
+        .select("id, name, evidence_score, status")
+        .in("status", ["approved", "pending"]),
+      "name",
+      words,
+    )
       .order("name")
-      .limit(12),
+      .limit(INGREDIENT_READ_LIMIT),
     signal,
   );
   const productsPromise = withAbortSignal(
-    supabase
-      .from("supplement_products_master")
-      .select(
-        "product_id, barcode, display_name, serving_size_text, ingredient_count, image_url, verification_status",
-      )
-      .ilike("display_name", pattern)
+    matchingWords(
+      supabase
+        .from("supplement_products_master")
+        .select(
+          "product_id, barcode, display_name, serving_size_text, ingredient_count, image_url, verification_status",
+        ),
+      "display_name",
+      words,
+    )
       .order("display_name")
-      .limit(12),
+      .limit(RESULT_LIMIT),
     signal,
   );
   const aliasesPromise = withAbortSignal(
-    supabase
-      .from("supplement_aliases")
-      .select("supplement_id, alias, alias_normalized")
-      .ilike("alias", pattern)
-      .limit(12),
+    matchingWords(
+      supabase
+        .from("supplement_aliases")
+        .select("supplement_id, alias, alias_normalized"),
+      "alias",
+      words,
+    )
+      .order("alias")
+      .limit(INGREDIENT_READ_LIMIT),
     signal,
   );
   const userPromise = getAuthenticatedUser();
@@ -139,12 +161,15 @@ export async function searchLocalSupplementCatalog(
     ]);
   const customResult = user
     ? await withAbortSignal(
-        supabase
-          .from("user_custom_supplements")
-          .select("id, name, brand, serving_size, notes, supplement_id")
-          .ilike("name", pattern)
+        matchingWords(
+          supabase
+            .from("user_custom_supplements")
+            .select("id, name, brand, serving_size, notes, supplement_id"),
+          "name",
+          words,
+        )
           .order("name")
-          .limit(12),
+          .limit(RESULT_LIMIT),
         signal,
       )
     : { data: [], error: null };
@@ -197,7 +222,8 @@ export async function searchLocalSupplementCatalog(
           }
         : null;
     }).filter(Boolean),
-  );
+    query,
+  ).slice(0, RESULT_LIMIT);
   const products = (productsResult.data ?? []).map((row) => ({
     id: createSupplementProductCatalogId(row.product_id),
     canonicalProductId: trimString(row.product_id),

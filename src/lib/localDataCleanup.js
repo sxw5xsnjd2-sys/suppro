@@ -109,6 +109,15 @@ export function getDeleteAccountCleanupStorageKeys({
       : null;
   const accountHistoryStorageKey =
     getAccountSearchHistoryStorageKey(accountScopedUserId);
+  // Anything else stored under this account's id (such as its reminder
+  // preference), so a feature added later can't leave data behind.
+  const accountSuffix =
+    typeof accountScopedUserId === "string" && accountScopedUserId.trim()
+      ? `:${accountScopedUserId.trim()}`
+      : null;
+  const otherAccountKeys = accountSuffix
+    ? uniqueKeys(storageKeys).filter((key) => key.endsWith(accountSuffix))
+    : [];
 
   return buildCleanupStorageKeys({
     storageKeys,
@@ -117,9 +126,10 @@ export function getDeleteAccountCleanupStorageKeys({
     accountScopedSupplementStoreKeys: accountScopedStorageKey
       ? [accountScopedStorageKey]
       : [],
-    searchHistoryStorageKeys: accountHistoryStorageKey
-      ? [accountHistoryStorageKey]
-      : [],
+    searchHistoryStorageKeys: [
+      ...(accountHistoryStorageKey ? [accountHistoryStorageKey] : []),
+      ...otherAccountKeys,
+    ],
     excludeStorageKeys,
   });
 }

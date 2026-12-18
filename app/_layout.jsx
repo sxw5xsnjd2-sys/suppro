@@ -3,7 +3,8 @@ import { DefaultTheme, ThemeProvider } from "@react-navigation/native";
 import { Stack, router, useGlobalSearchParams, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import {
   Exo_300Light,
@@ -50,6 +51,10 @@ import {
   initializePublicStackSync,
   setPublicStackAccount,
 } from "@/features/stacks/publicStack";
+import {
+  getPublicProfileHref,
+  isPublicProfileId,
+} from "@/features/stacks/discoveryPolicy";
 import { GlobalToast } from "@/components/common/ui/GlobalToast";
 import { PremiumTapGateHost } from "@/features/subscriptions/components/PremiumTapGateHost";
 import { syncChatAccount } from "@/features/ai/store";
@@ -58,6 +63,7 @@ import { clearProductRankingSessionCache } from "@/features/supplements/productR
 import { hasNonAnonymousUser } from "@src/lib/authState";
 import {
   getOnboardingGateState,
+  isSignedOutOnboardingRouteAllowed,
   ONBOARDING_GATE_STATES,
   subscribeOnboardingGateChange,
 } from "@src/lib/onboarding";
@@ -92,6 +98,7 @@ const REMINDER_PERMISSION_PROMPT_DELAY_MS = 1200;
 const REVENUECAT_IDENTITY_WAIT_MS = 10000;
 // Signed in, finishing the short profile setup.
 const SIGNED_IN_SETUP_GATE_STATES = new Set([
+  ONBOARDING_GATE_STATES.NEEDS_PRIVACY,
   ONBOARDING_GATE_STATES.NEEDS_PROFILE,
   ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH,
   ONBOARDING_GATE_STATES.NEEDS_NOTIFICATIONS,
@@ -181,11 +188,16 @@ function RootNavigator() {
   );
   const gateRequestRef = useRef(0);
   const lastRedirectHrefRef = useRef(null);
+  const pendingSharedProfileRef = useRef(null);
   const isOnboardingRoute = segments[0] === "onboarding";
   const isLoginRoute = segments[0] === "login";
   const isVerifyEmailRoute = segments[0] === "verify-email";
   const isResetPasswordRoute = segments[0] === "reset-password";
   const isTabsRoute = segments[0] === "(tabs)";
+  const sharedProfileId =
+    segments[0] === "people" && isPublicProfileId(params.publicId)
+      ? params.publicId
+      : null;
   const modeParam = Array.isArray(params.mode) ? params.mode[0] : params.mode;
   const stepParam = Array.isArray(params.step) ? params.step[0] : params.step;
   const sourceParam = Array.isArray(params.source)
@@ -351,7 +363,8 @@ function RootNavigator() {
   }, [gateState]);
 
   // The short onboarding: intro slides -> the Premium offer (dismissible) ->
-  // create account (or log in) -> missing profile details -> for a new
+  // create account (or log in) -> privacy choices (once per account, until
+  // every choice is recorded) -> missing profile details -> for a new
   // account, optional Apple Health (iOS) and reminders -> the free home
   // screen. Old step links (rating, referral, book offer) are no longer routes
   // here, so they fall through to whichever of these applies.
@@ -362,6 +375,8 @@ function RootNavigator() {
         "/onboarding?mode=first_run&step=paywall&origin=onboarding",
       [ONBOARDING_GATE_STATES.NEEDS_SIGNUP]: "/login?mode=create",
       [ONBOARDING_GATE_STATES.NEEDS_LOGIN]: "/login?mode=login",
+      [ONBOARDING_GATE_STATES.NEEDS_PRIVACY]:
+        "/onboarding?mode=first_run&step=privacy",
       [ONBOARDING_GATE_STATES.NEEDS_PROFILE]:
         "/onboarding?mode=first_run&step=profile",
       [ONBOARDING_GATE_STATES.NEEDS_APPLE_HEALTH]:
@@ -410,6 +425,10 @@ function RootNavigator() {
       return true;
     }
 
+    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_PRIVACY) {
+      return isOnboardingRoute && !isRetakeOnboarding && stepParam === "privacy";
+    }
+
     if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_PROFILE) {
       return isOnboardingRoute && !isRetakeOnboarding && stepParam === "profile";
     }
@@ -432,23 +451,22 @@ function RootNavigator() {
       return true;
     }
 
-    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_INTRO) {
-      return (
-        (isOnboardingRoute && !isRetakeOnboarding && !stepParam) ||
-        isOnboardingScannerFlow
-      );
+    if (
+      effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_INTRO &&
+      isOnboardingScannerFlow
+    ) {
+      return true;
     }
 
-    if (effectiveGateState === ONBOARDING_GATE_STATES.NEEDS_PAYWALL) {
-      return (
-        isOnboardingRoute &&
-        !isRetakeOnboarding &&
-        stepParam === "paywall" &&
-        originParam === "onboarding"
-      );
-    }
-
-    return false;
+    return (
+      isOnboardingRoute &&
+      !isRetakeOnboarding &&
+      isSignedOutOnboardingRouteAllowed({
+        gateState: effectiveGateState,
+        stepParam,
+        originParam,
+      })
+    );
   }, [
     effectiveGateState,
     isLoginRoute,
@@ -521,6 +539,8 @@ function RootNavigator() {
       }
     } else if (!isOnRequiredGateRoute && gatedHref) {
       nextRedirectHref = gatedHref;
+      // A shared Stack opened while signed out: reopened after signing in.
+      if (sharedProfileId) pendingSharedProfileRef.current = sharedProfileId;
     }
 
     if (!nextRedirectHref) {
@@ -543,7 +563,23 @@ function RootNavigator() {
     isOnRequiredGateRoute,
     isOnboardingRoute,
     isRetakeOnboarding,
+    sharedProfileId,
   ]);
+
+  useEffect(() => {
+    if (
+      !pendingSharedProfileRef.current ||
+      !gateResolved ||
+      effectiveGateState !== "complete" ||
+      activeNavigationHandoff ||
+      !isTabsRoute
+    ) {
+      return;
+    }
+    const publicId = pendingSharedProfileRef.current;
+    pendingSharedProfileRef.current = null;
+    router.push(getPublicProfileHref(publicId));
+  }, [activeNavigationHandoff, effectiveGateState, gateResolved, isTabsRoute]);
 
   // Reminder taps wait for the normal auth/onboarding gate, then open today's
   // tracker on the home tab.
@@ -633,6 +669,7 @@ function RootNavigator() {
         <Stack.Screen name="benefit-ranking" options={{ headerShown: false }} />
         <Stack.Screen name="account" options={{ headerShown: false }} />
         <Stack.Screen name="settings" options={{ headerShown: false }} />
+        <Stack.Screen name="privacy-settings" options={{ headerShown: false }} />
         <Stack.Screen name="connections" options={{ headerShown: false }} />
         <Stack.Screen name="favourites" options={{ headerShown: false }} />
         <Stack.Screen name="health" options={{ headerShown: false }} />

@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { useIsFocused } from "@react-navigation/native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
@@ -127,6 +128,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    maxWidth: "100%",
     minHeight: 34,
     borderRadius: 999,
     paddingHorizontal: 12,
@@ -147,6 +149,7 @@ const styles = StyleSheet.create({
     backgroundColor: APPLE_HEALTH_CONNECTED,
   },
   label: {
+    flexShrink: 1,
     fontSize: 13,
     fontFamily: typography.fontFamily.headingSemiBold,
   },

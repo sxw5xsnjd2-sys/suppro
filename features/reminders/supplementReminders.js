@@ -39,6 +39,24 @@ const controller = createSupplementReminderController({
 
 const UNSUPPORTED_STATE = controller.getState();
 
+if (__DEV__) {
+  // Development only: what the phone confirms is queued, with no names or
+  // doses, so a missing reminder can be traced from the Metro log.
+  let lastReport = "";
+  controller.subscribe(({ enabled, permission, coverage }) => {
+    const report = JSON.stringify({
+      enabled,
+      permission: permission.status,
+      planned: coverage?.count ?? 0,
+      queued: coverage?.queuedCount ?? 0,
+      next: coverage?.nextAt ? new Date(coverage.nextAt).toString() : null,
+    });
+    if (report === lastReport) return;
+    lastReport = report;
+    console.log(`[reminders] ${report}`);
+  });
+}
+
 function isReminderNotification(notification) {
   return (
     notification?.request?.content?.data?.type === REMINDER_NOTIFICATION_TYPE

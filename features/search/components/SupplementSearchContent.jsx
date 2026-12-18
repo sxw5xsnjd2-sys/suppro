@@ -15,10 +15,10 @@ import {
   ScrollView,
   SectionList,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text, TextInput } from "@/components/common/ui/AppText";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,6 +33,7 @@ import {
 } from "@/components/common/ui";
 import {
   SEARCH_DEBOUNCE_MS,
+  appendMobileProductPage,
   createLatestSearchRequestGuard,
 } from "@/features/search/searchPolicy";
 import {
@@ -50,6 +51,7 @@ import { createUserCustomSupplement } from "@src/data/searchSupplementCatalog";
 import {
   canonicalizeSearchProductSelection,
   resolveSearchProductSelection,
+  searchMoreSupplementProducts,
   searchSupplementProducts,
 } from "@src/data/searchSupplementProducts";
 import {
@@ -82,6 +84,7 @@ function getResultMeta(item) {
 }
 
 function SearchResultCard({ item, onPress, resolving }) {
+  const largeText = useLargeText();
   const resultMeta = getResultMeta(item);
   const evidenceType =
     item.catalogType === CATALOG_TYPES.ACTIVE_INGREDIENT ||
@@ -102,14 +105,14 @@ function SearchResultCard({ item, onPress, resolving }) {
       style={styles.resultCard}
       pressedStyle={styles.resultCardPressed}
     >
-      <View style={styles.resultRow}>
-        <View style={styles.resultCopy}>
+      <View style={[styles.resultRow, largeText && styles.resultRowStacked]}>
+        <View style={[styles.resultCopy, largeText && styles.resultCopyStacked]}>
           <Text style={styles.resultName}>{item.name}</Text>
           {resultMeta ? (
             <Text style={styles.resultMeta}>{resultMeta}</Text>
           ) : null}
         </View>
-        <View style={styles.resultEvidence}>
+        <View style={[styles.resultEvidence, largeText && styles.resultEvidenceStacked]}>
           <EvidenceStatusDot
             score={item.evidenceScore}
             evidenceType={evidenceType}
@@ -124,6 +127,7 @@ function SearchResultCard({ item, onPress, resolving }) {
 }
 
 function RecentSearches({ items, onPress }) {
+  const largeText = useLargeText();
   return (
     <View style={styles.recentSection}>
       <Text style={styles.resultsSummaryTitle}>History</Text>
@@ -140,15 +144,15 @@ function RecentSearches({ items, onPress }) {
                 styles.recentRow,
                 index < items.length - 1 && styles.recentRowDivider,
               ]}
-              contentStyle={styles.recentRowContent}
+              contentStyle={[styles.recentRowContent, largeText && styles.resultRowStacked]}
             >
-              <View style={styles.resultCopy}>
+              <View style={[styles.resultCopy, largeText && styles.resultCopyStacked]}>
                 <Text style={styles.resultName}>{item.name}</Text>
                 {resultMeta ? (
                   <Text style={styles.resultMeta}>{resultMeta}</Text>
                 ) : null}
               </View>
-              <View style={styles.historyEvidence}>
+              <View style={[styles.historyEvidence, largeText && styles.resultEvidenceStacked]}>
                 <EvidenceStatusDot score={item.evidenceScore} />
                 <Text style={styles.resultEvidenceText}>
                   {Number.isFinite(item.evidenceScore)
@@ -172,6 +176,7 @@ function AddCustomSupplementModal({
   onSave,
 }) {
   const insets = useSafeAreaInsets();
+  const largeText = useLargeText();
   const [name, setName] = useState(initialName);
   const [brand, setBrand] = useState("");
   const [servingSize, setServingSize] = useState("");
@@ -272,19 +277,19 @@ function AddCustomSupplementModal({
                 textAlignVertical="top"
               />
             </View>
-            <View style={styles.customModalActions}>
+            <View style={[styles.customModalActions, largeText && styles.customModalActionsStacked]}>
               <AppButton
                 label="Cancel"
                 onPress={onClose}
                 variant="ghost"
-                style={styles.customModalButton}
+                style={largeText ? undefined : styles.customModalButton}
               />
               <AppButton
                 label={saving ? "Saving..." : "Save"}
                 onPress={() => onSave({ name, brand, servingSize, notes })}
                 disabled={!trimString(name) || saving}
                 variant="primary"
-                style={styles.customModalButton}
+                style={largeText ? undefined : styles.customModalButton}
               />
             </View>
           </ScrollView>
@@ -322,6 +327,7 @@ export function SupplementSearchContent({
   // Basic product search is free (it supports building a Stack). Results stay
   // relevance-ordered and carry only the overall score.
   const { requireSubscriptionAccess } = useSubscriptionAccess();
+  const largeText = useLargeText();
   const createResolutionSession = useSearchResolutionStore(
     (state) => state.createSession,
   );
@@ -330,6 +336,8 @@ export function SupplementSearchContent({
   const [query, setQuery] = useState(initialQuery);
   const [result, setResult] = useState({ sections: [], state: "empty" });
   const [loading, setLoading] = useState(false);
+  // "idle", "loading" or "failed": the next page of products.
+  const [morePage, setMorePage] = useState("idle");
   const [recentSearches, setRecentSearches] = useState([]);
   const [customModalVisible, setCustomModalVisible] = useState(false);
   const [savingCustom, setSavingCustom] = useState(false);
@@ -373,6 +381,7 @@ export function SupplementSearchContent({
   useEffect(() => {
     const requestGuard = requestGuardRef.current;
     requestGuard.cancel();
+    setMorePage("idle");
     if (!trimmedQuery) {
       setLoading(false);
       setResult({ sections: [], state: "empty" });
@@ -405,6 +414,25 @@ export function SupplementSearchContent({
       requestGuard.cancel();
     };
   }, [trimmedQuery]);
+
+  const loadMoreProducts = async () => {
+    if (morePage === "loading" || !result.nextOffset) return;
+    setMorePage("loading");
+    // Typing something else cancels this, like any other search.
+    const request = requestGuardRef.current.begin();
+    try {
+      const page = await searchMoreSupplementProducts(trimmedQuery, result.nextOffset, {
+        signal: request.signal,
+      });
+      if (!request.isCurrent()) return;
+      setResult((current) =>
+        appendMobileProductPage(current, page.products, page.nextOffset),
+      );
+      setMorePage("idle");
+    } catch (error) {
+      if (error?.name !== "AbortError" && request.isCurrent()) setMorePage("failed");
+    }
+  };
 
   useEffect(
     () => () => {
@@ -687,7 +715,7 @@ export function SupplementSearchContent({
                   <TextInput
                     value={query}
                     onChangeText={setQuery}
-                    placeholder="Search ingredients and supplements"
+                    placeholder={largeText ? "Search" : "Search ingredients and supplements"}
                     placeholderTextColor="#8B8595"
                     selectionColor="#A6685B"
                     style={styles.searchInput}
@@ -705,9 +733,29 @@ export function SupplementSearchContent({
                 ) : null}
               </View>
             }
+            stickySectionHeadersEnabled={false}
             renderSectionHeader={({ section }) => (
-              <Text style={styles.sectionHeader}>{section.title}</Text>
+              <Text accessibilityRole="header" style={styles.sectionHeader}>
+                {section.title}
+              </Text>
             )}
+            renderSectionFooter={({ section }) =>
+              section.key === "products" && result.nextOffset ? (
+                <View style={styles.moreProducts}>
+                  {morePage === "failed" ? (
+                    <Text accessibilityRole="alert" style={styles.availabilityText}>
+                      {"We couldn't load more products. Check your connection and try again."}
+                    </Text>
+                  ) : null}
+                  <AppButton
+                    label={morePage === "loading" ? "Loading…" : "Show more products"}
+                    onPress={loadMoreProducts}
+                    disabled={morePage === "loading"}
+                    variant="overlay"
+                  />
+                </View>
+              ) : null
+            }
             ListEmptyComponent={renderEmptyState}
           />
         </KeyboardAvoidingView>
@@ -778,9 +826,15 @@ const styles = StyleSheet.create({
     fontFamily: typography.fontFamily.headingSemiBold,
     color: appTheme.colors.textHeading,
   },
+  moreProducts: {
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.md,
+  },
   sectionHeader: {
     marginBottom: spacing.sm,
-    marginTop: spacing.xs,
+    marginTop: spacing.md,
     fontSize: 12,
     lineHeight: 16,
     fontFamily: typography.fontFamily.headingSemiBold,
@@ -798,6 +852,18 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
+  },
+  // Large text: the name takes the full width and the score goes underneath.
+  resultRowStacked: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: spacing.sm,
+  },
+  resultCopyStacked: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" },
+  resultEvidenceStacked: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
   },
   resultCopy: { flex: 1, minWidth: 0 },
   resultName: {
@@ -904,5 +970,6 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     marginTop: spacing.md,
   },
+  customModalActionsStacked: { flexDirection: "column" },
   customModalButton: { flex: 1 },
 });

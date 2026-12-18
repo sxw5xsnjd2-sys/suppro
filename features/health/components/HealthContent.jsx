@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import React, { useMemo } from "react";
+import { StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { useRouter } from "expo-router";
 import {
   EmptyStateCard,
@@ -9,26 +11,19 @@ import {
 import { appTheme, spacing, typography } from "@/theme";
 import {
   INPUT_ARCHETYPES,
-  MANUAL_ENTRY_SOURCE,
   PRESET_METRICS_BY_KEY,
   isPresetMetricKey,
   normalizeMetric,
 } from "@/features/health/metricDefinitions";
 import { useHealthStore } from "@/features/health/store";
 import { getEffectiveEntries } from "@/features/health/selectors";
+import { getCalculationEntries, todayDateKey } from "@/features/health/entries";
 import {
   AddMetricPlaceholder,
   FullMetricCard,
   HalfMetricCard,
 } from "@/features/health/components/HealthInlineMetricCard";
 import { IS_APPLE_HEALTH_SUPPORTED_PLATFORM } from "@/features/health/platform";
-
-function todayYYYYMMDD(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
 
 function formatHeaderDate() {
   return new Date().toLocaleDateString("en-GB", {
@@ -93,6 +88,7 @@ function IOSHealthConnectionCtaSlot() {
 
 // The day's highlight, on the brand gradient like Home's AI summary.
 function TodayCard({ loggedCount, totalCount }) {
+  const largeText = useLargeText();
   const progress = totalCount ? Math.min(loggedCount / totalCount, 1) : 0;
   const summary =
     loggedCount === totalCount
@@ -102,7 +98,7 @@ function TodayCard({ loggedCount, totalCount }) {
   return (
     <PrimaryCard variant="accent" style={styles.todayCard}>
       <Text style={styles.todayEyebrow}>{formatHeaderDate()}</Text>
-      <View style={styles.todayHeadline}>
+      <View style={[styles.todayHeadline, largeText && styles.wrappedRow]}>
         <Text style={styles.todayTitle}>Today</Text>
         <Text
           style={styles.todayCount}
@@ -119,8 +115,11 @@ function TodayCard({ loggedCount, totalCount }) {
       >
         <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
       </View>
-      <View style={styles.todayFooter}>
-        <Text style={styles.todaySummary} numberOfLines={1}>
+      <View style={[styles.todayFooter, largeText && styles.stacked]}>
+        <Text
+          style={[styles.todaySummary, largeText && styles.ownLine]}
+          numberOfLines={largeText ? undefined : 1}
+        >
           {summary}
         </Text>
         {IS_APPLE_HEALTH_SUPPORTED_PLATFORM ? (
@@ -135,12 +134,13 @@ function TodayCard({ loggedCount, totalCount }) {
 
 export function HealthContent({ requireSubscriptionAccess, onAddMetric }) {
   const router = useRouter();
+  const largeText = useLargeText();
 
   const effectiveEntries = useHealthStore((state) => getEffectiveEntries(state));
   const metrics = useHealthStore((state) => state.metrics);
-  const addEntry = useHealthStore((state) => state.addEntry);
+  const setLatestScore = useHealthStore((state) => state.setLatestScore);
 
-  const today = useMemo(() => todayYYYYMMDD(), []);
+  const today = todayDateKey();
 
   const normalizedMetrics = useMemo(() => {
     const currentMetrics = new Map(
@@ -192,13 +192,10 @@ export function HealthContent({ requireSubscriptionAccess, onAddMetric }) {
 
   const displayRows = useMemo(() => buildDisplayRows(enabledMetrics), [enabledMetrics]);
 
-  // Score draft values (live slider state, commited on change)
-  const [scoreDrafts, setScoreDrafts] = useState({});
-
   const getScoreValue = (metric) => {
-    if (scoreDrafts[metric.key] != null) return scoreDrafts[metric.key];
     const todayEntry = latestEntryForDate(entriesByMetric.get(metric.key), today);
-    return Number(todayEntry?.value) || metric.defaultValue || metric.min || 0;
+    const logged = todayEntry ? Number(todayEntry.value) : NaN;
+    return Number.isFinite(logged) ? logged : metric.defaultValue ?? metric.min ?? 0;
   };
 
   const handleScoreChange = (metric, value) => {
@@ -206,14 +203,7 @@ export function HealthContent({ requireSubscriptionAccess, onAddMetric }) {
       return;
     }
 
-    setScoreDrafts((prev) => ({ ...prev, [metric.key]: value }));
-    addEntry({
-      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      type: metric.key,
-      value,
-      date: today,
-      source: MANUAL_ENTRY_SOURCE,
-    });
+    setLatestScore({ type: metric.key, value, date: todayDateKey() });
   };
 
   const openMetricDetail = (metric) => {
@@ -249,7 +239,7 @@ export function HealthContent({ requireSubscriptionAccess, onAddMetric }) {
         {displayRows.map((row, rowIndex) => {
           if (row.type === "full") {
             const m = row.metric;
-            const entries = entriesByMetric.get(m.key) ?? [];
+            const entries = getCalculationEntries(m, entriesByMetric.get(m.key));
             const todayEntry = latestEntryForDate(entries, today);
             return (
               <FullMetricCard
@@ -265,7 +255,7 @@ export function HealthContent({ requireSubscriptionAccess, onAddMetric }) {
           if (row.type === "halves") {
             const key = `halves-${rowIndex}`;
             return (
-              <View key={key} style={styles.halfRow}>
+              <View key={key} style={[styles.halfRow, largeText && styles.stackedCards]}>
                 {row.metrics.map((m) => {
                   const entries = entriesByMetric.get(m.key) ?? [];
                   return (
@@ -370,5 +360,19 @@ const styles = StyleSheet.create({
   halfRow: {
     flexDirection: "row",
     gap: 12,
+  },
+  // Large text sizes: one under the other instead of side by side.
+  wrappedRow: {
+    flexWrap: "wrap",
+  },
+  stacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+  },
+  stackedCards: {
+    flexDirection: "column",
+  },
+  ownLine: {
+    flex: undefined,
   },
 });

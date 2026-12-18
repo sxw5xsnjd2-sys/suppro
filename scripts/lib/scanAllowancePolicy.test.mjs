@@ -507,6 +507,22 @@ test("recovery admissions proceed unmetered; exhausted attempts never look like 
   assert.ok(SCAN_RECOVERY_MONTHLY_LIMIT >= 3);
 });
 
+test("photos past the monthly limit are refused like the limit itself: allowance shown, nothing charged", () => {
+  const refused = interpretRecoveryAttempt({ status: "recovery_limit", recoveries: LIMIT_REACHED.recoveries });
+  assert.equal(refused.action, "reject");
+  assert.equal(refused.status, 429);
+  assert.equal(refused.body.code, "scan_recovery_limit");
+  assert.deepEqual(refused.body.recoveries, LIMIT_REACHED.recoveries);
+  // No scan allowance is invented: the database didn't send one here.
+  assert.equal(refused.body.usage, null);
+});
+
+test("the server sends the monthly limit with the photo attempt, the point where a recovery is used", () => {
+  const access = readFileSync(new URL("../../supabase/functions/_shared/access.ts", import.meta.url), "utf8");
+  const body = access.match(/export function recordScanRecoveryAttempt\([\s\S]*?\n\}\n/u)?.[0];
+  assert.match(body, /p_monthly_limit: SCAN_RECOVERY_MONTHLY_LIMIT/u);
+});
+
 test("photo-assisted addition counts a recovery attempt before any OCR and is never finalised", () => {
   const photos = readFileSync(
     new URL("../../supabase/functions/scan-supplement-photos/index.ts", import.meta.url),

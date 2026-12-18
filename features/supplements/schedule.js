@@ -155,6 +155,8 @@ export function normalizeSupplementSchedule(value = {}, { anchorDate } = {}) {
         frequencyLabel ||
         (safeIntervalDays === 2
           ? "Every other day"
+          : safeIntervalDays === 1
+          ? "Every day"
           : `Every ${safeIntervalDays} days`),
       scheduleType: "interval",
       daysOfWeek: [],

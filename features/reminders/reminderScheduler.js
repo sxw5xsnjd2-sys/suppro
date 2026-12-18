@@ -78,30 +78,60 @@ export async function applyReminderPlan({
     await notifications.cancelScheduledNotificationAsync(identifier);
   }
 
-  for (const { reminder, signature } of toSchedule) {
-    await notifications.scheduleNotificationAsync({
-      identifier: reminder.identifier,
-      content: {
-        title: reminder.title,
-        body: reminder.body,
-        sound: SUPPLEMENT_REMINDER_SOUND,
-        data: {
-          type: REMINDER_NOTIFICATION_TYPE,
-          accountId: accountId ?? null,
-          dateKey: reminder.dateKey,
-          supplementIds: reminder.supplementIds,
-          signature,
-        },
-      },
-      trigger: {
-        type: notifications.SchedulableTriggerInputTypes.DATE,
-        date: reminder.fireAt,
-        channelId,
-      },
-    });
+  // One reminder the phone refuses must not stop the ones after it.
+  let scheduleError = null;
+  const schedule = async (entries) => {
+    for (const { reminder, signature } of entries) {
+      try {
+        await notifications.scheduleNotificationAsync({
+          identifier: reminder.identifier,
+          content: {
+            title: reminder.title,
+            body: reminder.body,
+            sound: SUPPLEMENT_REMINDER_SOUND,
+            data: {
+              type: REMINDER_NOTIFICATION_TYPE,
+              accountId: accountId ?? null,
+              dateKey: reminder.dateKey,
+              supplementIds: reminder.supplementIds,
+              signature,
+            },
+          },
+          trigger: {
+            type: notifications.SchedulableTriggerInputTypes.DATE,
+            date: reminder.fireAt,
+            channelId,
+          },
+        });
+      } catch (error) {
+        scheduleError = error;
+      }
+    }
+  };
+  await schedule(toSchedule);
+
+  // Read the queue back from the phone rather than assuming, and try anything
+  // missing once more.
+  const findMissing = async () => {
+    const queued = await getScheduledReminderSignatures(notifications);
+    return Array.from(desired.values()).filter(
+      ({ reminder, signature }) => queued.get(reminder.identifier) !== signature
+    );
+  };
+  let missing = toSchedule.length > 0 ? await findMissing() : [];
+  if (missing.length > 0) {
+    await schedule(missing);
+    missing = await findMissing();
+  }
+  if (missing.length > 0 && missing.length === desired.size && scheduleError) {
+    throw scheduleError;
   }
 
-  return { cancelled: toCancel.length, scheduled: toSchedule.length };
+  return {
+    cancelled: toCancel.length,
+    scheduled: toSchedule.length,
+    queuedCount: desired.size - missing.length,
+  };
 }
 
 export async function cancelAllSupplementReminders({

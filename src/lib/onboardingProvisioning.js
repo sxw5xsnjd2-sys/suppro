@@ -194,12 +194,14 @@ function seedWeightEntryFromOnboarding(user, answers) {
     return;
   }
 
-  const { entries, addEntry, deleteEntry } = useHealthStore.getState();
+  const { entries, dismissedEntryIds, addEntry, deleteEntry } =
+    useHealthStore.getState();
   const weightEntries = Array.isArray(entries)
     ? entries.filter((entry) => entry?.type === "weight")
     : [];
+  // Once the member edits the onboarding weight, it's theirs: never reset it.
   const nonOnboardingWeightEntries = weightEntries.filter(
-    (entry) => !isOnboardingHealthEntry(entry, "weight")
+    (entry) => !isOnboardingHealthEntry(entry, "weight") || entry.editedAt
   );
 
   if (nonOnboardingWeightEntries.length > 0) {
@@ -207,6 +209,10 @@ function seedWeightEntryFromOnboarding(user, answers) {
   }
 
   const nextEntryId = onboardingHealthEntryId("weight", user.id, answers.completedAt);
+  if (dismissedEntryIds?.includes(nextEntryId)) {
+    return;
+  }
+
   const existingSeedEntry = weightEntries.find((entry) => entry?.id === nextEntryId);
   if (
     existingSeedEntry &&

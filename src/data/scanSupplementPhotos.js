@@ -1,4 +1,5 @@
-import { getAccessTokenOrCreateSession } from "@src/lib/supabase";
+import { AI_PRIVACY_VERSION } from "@/features/privacy/aiPermissions";
+import { getAccessTokenOrCreateSession, supabase } from "@src/lib/supabase";
 import { normalizeEdgeFunctionError } from "@src/lib/edgeFunctionErrors";
 import {
   createScannerFailure,
@@ -376,13 +377,22 @@ export async function scanSupplementPhotos(payload, options = {}) {
   }
 
   const telemetry = options.telemetry;
+  const authorize = async () => {
+    if (!options.expectedAccountId) return getAccessTokenOrCreateSession();
+    const { data, error } = await supabase.auth.getSession();
+    if (error || data?.session?.user?.id !== options.expectedAccountId) {
+      throw new Error("The signed-in account changed. Please try again.");
+    }
+    return data.session.access_token;
+  };
+  const { scanSessionId, barcode, barcodeType, productId, ingredientsImage, productImage, scanOperationId } = payload;
   const accessToken = await (telemetry?.measure
     ? telemetry.measure(
         "client_authentication",
-        () => getAccessTokenOrCreateSession(),
+        authorize,
         { provider: "supabase" },
       )
-    : getAccessTokenOrCreateSession());
+    : authorize());
   let response;
   const finishRequest = telemetry?.start?.("request_upload_round_trip", {
     provider: "supabase_edge_function",
@@ -394,9 +404,11 @@ export async function scanSupplementPhotos(payload, options = {}) {
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${accessToken}`,
+        "x-suppro-ai-privacy": String(AI_PRIVACY_VERSION),
         ...getLatencyTraceHeaders(telemetry),
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ scanSessionId, barcode, barcodeType, productId, ingredientsImage,
+        productImage, scanOperationId, privacyVersion: AI_PRIVACY_VERSION }),
     });
     finishRequest?.({
       edgeDurationMs: Number.parseFloat(

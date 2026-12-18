@@ -2,7 +2,8 @@ import {
   getProbioticIdentityCompatibility,
   DOSE_CONTRACT_VERSION,
   normalizeIngredientDose,
-} from "@/features/supplements/doseNormalization";
+} from "../supplements/doseNormalization.js";
+// Relative import with an extension: scan-barcode (Deno) shares this module.
 
 function trimString(value) {
   return typeof value === "string" ? value.trim() : "";

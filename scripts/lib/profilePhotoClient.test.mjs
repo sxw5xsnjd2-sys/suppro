@@ -230,8 +230,9 @@ test("a square photo from the editor is resized in one pass, without measuring i
 test("onboarding doesn't wait for the photo upload, and shows progress while preparing", () => {
   const profile = source("src/features/onboarding/OnboardingProfileScreen.jsx");
   assert.doesNotMatch(profile, /await uploadOwnProfilePhoto|await uploadAndShowOwnProfilePhoto/u);
-  assert.match(profile, /uploadAndShowOwnProfilePhoto\(accountId, photo\.base64\)\.catch\(/u);
-  assert.match(profile, /busy=\{preparingPhoto\}/u);
+  assert.match(profile, /uploadAndShowOwnProfilePhoto\(accountId, chosenPhoto\.base64\)\.catch\(/u);
+  assert.match(profile, /Your profile picture couldn't be uploaded/u);
+  assert.match(profile, /preparing=\{preparingPhoto\}/u);
   assert.match(profile, /if \(offersPhoto\) preloadProfilePhotoPicker\(\);/u);
   const editor = source("features/stacks/ownProfilePhoto.js");
   assert.match(editor, /busy: removing \|\| picking \|\| Boolean\(preview\?\.saving\)/u);

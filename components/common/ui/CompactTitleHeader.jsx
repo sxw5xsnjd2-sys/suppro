@@ -1,5 +1,6 @@
 import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { appTheme, typography } from "@/theme";
 import { GradientHeader } from "./GradientHeader";
 
@@ -19,6 +20,8 @@ export function CompactTitleHeader({ title, style, titleStyle }) {
       <View style={styles.row}>
         <Text
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.5}
           ellipsizeMode="tail"
           style={[styles.title, titleStyle]}
         >

@@ -1,5 +1,6 @@
 import * as Crypto from "expo-crypto";
 import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
+import { fillMissingStackScores } from "@/features/stacks/stackEvidenceScores";
 import { normalizePublicStackItems } from "@/features/stacks/stackPolicy";
 import { invokeAccountFunction } from "@src/lib/invokeAccountFunction";
 
@@ -16,7 +17,7 @@ async function callStacksDiscovery(body, { signal } = {}) {
   });
 }
 
-function normalizeProfile(profile) {
+async function normalizeProfile(profile) {
   if (!profile) return null;
   return {
     publicId: profile.publicId,
@@ -24,7 +25,11 @@ function normalizeProfile(profile) {
     isSelf: profile.isSelf === true,
     avatarUrl: typeof profile.avatarUrl === "string" ? profile.avatarUrl : null,
     stack: profile.stack
-      ? { items: normalizePublicStackItems(profile.stack.items) }
+      ? {
+          items: await fillMissingStackScores(
+            normalizePublicStackItems(profile.stack.items)
+          ),
+        }
       : null,
   };
 }
@@ -76,7 +81,7 @@ export async function viewPublicStack(publicId, sessionId, { signal } = {}) {
     return {
       status: data.status ?? "unavailable",
       charged: data.charged === true,
-      profile: normalizeProfile(data.profile),
+      profile: await normalizeProfile(data.profile),
     };
   } catch (error) {
     if (error?.code === "stack_view_quota_exceeded") {

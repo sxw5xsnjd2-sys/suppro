@@ -31,6 +31,12 @@ function loadOnboardingModule({
   profile = COMPLETE_PROFILE,
   publicProfile = COMPLETE_PUBLIC_PROFILE,
   profileError = null,
+  // The account's privacy choices on the server: every choice recorded by
+  // default, so only the privacy tests see the privacy step.
+  privacyChoices = { recorded: { chat: false, summary: false, photo: false, measurement: false }, measurementAvailable: true },
+  privacyError = null,
+  privacyReads = [],
+  privacyVersion = 1,
 }) {
   const source = readFileSync(
     new URL("../../src/lib/onboarding.js", import.meta.url),
@@ -47,6 +53,7 @@ function loadOnboardingModule({
       /import \{ canEnterAuthenticatedApp, hasNonAnonymousSession \} from "\.\/authState";\n/,
       ""
     )
+    .replace(/import \{[^}]*\} from "@\/features\/privacy\/privacyChoices";\n/, "")
     .replace(/export const /g, "const ")
     .replace(/export function /g, "function ")
     .replace(/export async function /g, "async function ");
@@ -56,6 +63,9 @@ function loadOnboardingModule({
     "supabase",
     "canEnterAuthenticatedApp",
     "hasNonAnonymousSession",
+    "loadPrivacyChoices",
+    "hasRecordedEveryChoice",
+    "PRIVACY_CHOICES_VERSION",
     `${transformed}
 return {
   ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY,
@@ -66,11 +76,13 @@ return {
   getAccountOnboardingStorageKeys,
   getMissingProfileFields,
   getOnboardingGateState,
+  isSignedOutOnboardingRouteAllowed,
   markNewAccountSetupPending,
   markOnboardingAppleHealthOffered,
   markOnboardingIntroComplete,
   markOnboardingNotificationsOffered,
   markOnboardingPremiumComplete,
+  markOnboardingPrivacyOffered,
   normalizeProfileAge,
   resolveLoggedOutOnboardingGateState,
   resolveSignedInOnboardingGateState,
@@ -113,7 +125,18 @@ return {
           candidateSession.user.is_anonymous !== true &&
           hasCompletedAccountSetup === true
       ),
-    (candidate) => Boolean(candidate?.user && candidate.user.is_anonymous !== true)
+    (candidate) => Boolean(candidate?.user && candidate.user.is_anonymous !== true),
+    async (userId) => {
+      assert.equal(userId, session?.user?.id, "privacy choices are read for the signed-in account");
+      privacyReads.push(userId);
+      if (privacyError) throw privacyError;
+      return privacyChoices;
+    },
+    // Same rule as features/privacy/privacyChoices.js (tested there).
+    ({ recorded, measurementAvailable }) =>
+      ["chat", "summary", "photo", "measurement"].every((key) =>
+        (key === "measurement" && !measurementAvailable) || typeof recorded[key] === "boolean"),
+    privacyVersion
   );
 }
 
@@ -152,6 +175,69 @@ test("returning signed-out devices go to log in, never back through the introduc
   const asyncStorage = createAsyncStorage({ "suppro.onboarding.signupCompleted.v1": "true" });
   const onboarding = loadOnboardingModule({ asyncStorage });
   assert.equal(await onboarding.getOnboardingGateState(), "needs_login");
+});
+
+// Signing out keeps "has had an account" but clears "has seen the introduction".
+// Create account on the login screen then asks for the introduction, and the
+// root gate used to send the member straight back to log in, forever.
+test("after signing out, Create account reaches the slides, the offer and the form without bouncing to log in", async () => {
+  const { getSignOutCleanupStorageKeys } = await import("../../src/lib/localDataCleanup.js");
+  const asyncStorage = createAsyncStorage();
+  const onboarding = loadOnboardingModule({ asyncStorage });
+  const INTRO = onboarding.ONBOARDING_INTRO_COMPLETED_STORAGE_KEY;
+  const SIGNUP = onboarding.SIGNUP_COMPLETED_STORAGE_KEY;
+  await asyncStorage.setItem(SIGNUP, "true");
+  await onboarding.markOnboardingIntroComplete();
+  for (const key of getSignOutCleanupStorageKeys({
+    storageKeys: [...asyncStorage.data.keys()],
+    onboardingStorageKeys: [INTRO, SIGNUP],
+    accountScopedUserId: USER_ID,
+    excludeStorageKeys: [SIGNUP],
+  })) await asyncStorage.removeItem(key);
+  assert.equal(await asyncStorage.getItem(INTRO), null, "sign-out clears the introduction");
+  assert.equal(await asyncStorage.getItem(SIGNUP), "true", "sign-out keeps the log-in gate");
+
+  const stays = async (href) => {
+    const params = new URL(href, "https://app.test").searchParams;
+    return onboarding.isSignedOutOnboardingRouteAllowed({
+      gateState: await onboarding.getOnboardingGateState(),
+      stepParam: params.get("step") ?? undefined,
+      originParam: params.get("origin") ?? undefined,
+    });
+  };
+  const hrefIn = (file, pattern) => source(file).match(pattern)?.[1];
+
+  // Where the login screen, then the slides, really send the member.
+  const slides = hrefIn("app/login.jsx", /redirectToOnboarding = \(\) => \{\s*router\.replace\("([^"]+)"\)/u);
+  const offer = hrefIn("src/features/onboarding/QuestionnaireScreen.jsx", /ONBOARDING_PAYWALL_HREF =\s*"([^"]+)"/u);
+  assert.ok(slides && offer);
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_login");
+  assert.equal(await stays(slides), true, "the slides");
+  await onboarding.markOnboardingIntroComplete();
+  assert.equal(await stays(offer), true, "the Premium offer");
+  await onboarding.markOnboardingPremiumComplete();
+  assert.equal(await stays(offer), true, "the offer while it closes");
+});
+
+test("signed-out devices can't open account setup steps or skip ahead in first-run onboarding", () => {
+  const { isSignedOutOnboardingRouteAllowed: allowed } = loadOnboardingModule({ asyncStorage: createAsyncStorage() });
+  for (const gateState of ["needs_intro", "needs_paywall", "needs_signup", "needs_login"]) {
+    for (const stepParam of ["privacy", "profile", "apple-health", "notifications", "rating", "referral-source"]) {
+      assert.equal(allowed({ gateState, stepParam }), false, `${gateState} ${stepParam}`);
+    }
+    assert.equal(allowed({ gateState, stepParam: "paywall", originParam: "app" }), false);
+  }
+  assert.equal(allowed({ gateState: "needs_intro", stepParam: "paywall", originParam: "onboarding" }), false);
+  assert.equal(allowed({ gateState: "needs_paywall" }), false);
+  for (const gateState of ["needs_privacy", "needs_profile", "complete", null]) assert.equal(allowed({ gateState }), false);
+});
+
+test("the root gate decides signed-out onboarding screens with the shared rule", () => {
+  const layout = source("app/_layout.jsx");
+  assert.match(
+    layout,
+    /isOnboardingRoute &&\s*!isRetakeOnboarding &&\s*isSignedOutOnboardingRouteAllowed\(\{\s*gateState: effectiveGateState,\s*stepParam,\s*originParam,/u
+  );
 });
 
 test("anonymous and unfinished sessions stay outside the app", async () => {
@@ -268,10 +354,12 @@ test("creating an account marks it for setup, unless it had already finished set
 test("a deleted account's own markers can all be removed", () => {
   const onboarding = loadOnboardingModule({ asyncStorage: createAsyncStorage() });
   assert.deepEqual(onboarding.getAccountOnboardingStorageKeys(USER_ID), [
+    `suppro.onboarding.privacyChoicesOffered.v1:account:${USER_ID}`,
     `suppro.onboarding.appleHealthOffered.v2:account:${USER_ID}`,
     `suppro.onboarding.notificationsOffered.v1:account:${USER_ID}`,
     NEW_ACCOUNT_SETUP_KEY,
     `suppro.onboarding.appleHealthConnectRequested.v1:account:${USER_ID}`,
+    `suppro.onboarding.profileDraft.v1:account:${USER_ID}`,
   ]);
   assert.deepEqual(onboarding.getAccountOnboardingStorageKeys(""), []);
 });
@@ -391,16 +479,15 @@ test("the onboarding paywall can be closed, and closing it continues to Create a
   assert.match(paywall, /"\/login\?mode=create"/u);
 });
 
-test("the profile step saves the profile before claiming a username, and the photo is optional", () => {
-  const profile = source("src/features/onboarding/OnboardingProfileScreen.jsx");
-  const upsertIndex = profile.indexOf('.from("profiles")');
-  const claimIndex = profile.indexOf("createPublicProfile(accountId");
-  assert.ok(upsertIndex > 0 && claimIndex > upsertIndex);
-  assert.match(profile, /Add a photo \(optional\)/u);
-  assert.match(profile, /Your profile picture couldn't be uploaded/u);
-  // Health questions and purchases are not part of this step.
-  const code = profile
-    .split("\n")
+// What the profile screens do is tested in onboardingProfile.test.mjs.
+test("the profile step asks nothing about health and offers no purchase", () => {
+  const code = [
+    "src/features/onboarding/OnboardingProfileScreen.jsx",
+    "src/features/onboarding/profile/ProfileStepViews.jsx",
+    "src/features/onboarding/profile/AgeWheel.jsx",
+    "src/features/onboarding/profile/profileSteps.js",
+  ]
+    .flatMap((file) => source(file).split("\n"))
     .filter((line) => !line.trim().startsWith("//"))
     .join("\n");
   assert.doesNotMatch(code, /medication|pregnan|presentPremiumPaywall|purchase/iu);
@@ -411,3 +498,120 @@ test("root layout clears the sign-in overlay when sign-in lands on the profile s
   assert.match(layout, /SIGNED_IN_SETUP_GATE_STATES\.has\(effectiveGateState\) &&\s*isOnRequiredGateRoute/u);
   assert.match(layout, /const shouldShowGateOverlay = activeNavigationHandoff\?\.blocking === true;/u);
 });
+
+/* ---------- Privacy choices ---------- */
+const NO_CHOICES = { recorded: { chat: null, summary: null, photo: null, measurement: null }, measurementAvailable: true };
+
+test("right after Create account, the privacy step comes first, before the profile details", async () => {
+  const asyncStorage = createAsyncStorage();
+  const onboarding = loadOnboardingModule({
+    asyncStorage, session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT,
+    profile: null, publicProfile: null, privacyChoices: NO_CHOICES,
+  });
+  await onboarding.markNewAccountSetupPending(USER_ID);
+  assert.equal(await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true, requiresNotificationsStep: true }), "needs_privacy");
+  await onboarding.markOnboardingPrivacyOffered(USER_ID);
+  assert.equal(await onboarding.getOnboardingGateState({ requiresAppleHealthStep: true, requiresNotificationsStep: true }), "needs_profile");
+});
+
+test("an existing account without recorded choices sees the step once; with every choice recorded, never", async () => {
+  const asyncStorage = createAsyncStorage();
+  const onboarding = loadOnboardingModule({ asyncStorage, session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT, privacyChoices: NO_CHOICES });
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_privacy");
+  await onboarding.markOnboardingPrivacyOffered(USER_ID);
+  assert.equal(await onboarding.getOnboardingGateState(), "complete");
+
+  const decided = loadOnboardingModule({ asyncStorage: createAsyncStorage(), session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT });
+  assert.equal(await decided.getOnboardingGateState(), "complete", "a reinstall never asks again once choices are saved");
+
+  const partly = loadOnboardingModule({
+    asyncStorage: createAsyncStorage(), session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT,
+    privacyChoices: { recorded: { chat: true, summary: null, photo: false, measurement: null }, measurementAvailable: true },
+  });
+  assert.equal(await partly.getOnboardingGateState(), "needs_privacy", "a member with some choices missing is asked once");
+});
+
+test("the privacy step is per account: another account on the device is still asked", async () => {
+  const asyncStorage = createAsyncStorage();
+  const first = loadOnboardingModule({ asyncStorage, session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT, privacyChoices: NO_CHOICES });
+  await first.markOnboardingPrivacyOffered(USER_ID);
+  const other = { user: { id: "user-2", is_anonymous: false } };
+  const second = loadOnboardingModule({
+    asyncStorage, session: other, accountSetupCompletion: { user_id: "user-2", completed_at: "2026-11-01T00:00:00.000Z" },
+    privacyChoices: NO_CHOICES,
+  });
+  assert.equal(await second.getOnboardingGateState(), "needs_privacy");
+});
+
+test("privacy choices that can't be read (offline) never lock the member out; the measurement table is optional", async () => {
+  const offline = loadOnboardingModule({
+    asyncStorage: createAsyncStorage(), session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT,
+    privacyError: new Error("offline"),
+  });
+  assert.equal(await offline.getOnboardingGateState(), "complete");
+  const withoutMeasurement = loadOnboardingModule({
+    asyncStorage: createAsyncStorage(), session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT,
+    privacyChoices: { recorded: { chat: false, summary: false, photo: false, measurement: null }, measurementAvailable: false },
+  });
+  assert.equal(await withoutMeasurement.getOnboardingGateState(), "complete");
+});
+
+test("signed-out devices never reach the privacy step", async () => {
+  const onboarding = loadOnboardingModule({ asyncStorage: createAsyncStorage(), privacyChoices: NO_CHOICES });
+  assert.equal(await onboarding.getOnboardingGateState(), "needs_intro");
+});
+
+/* ---------- Privacy choices follow the account across devices ---------- */
+const privacyMarker = (storage) =>
+  storage.data.get(`suppro.onboarding.privacyChoicesOffered.v1:account:${USER_ID}`) ?? undefined;
+const ALL_DECLINED = { recorded: { chat: false, summary: false, photo: false, measurement: false }, measurementAvailable: true };
+const SAVED_SOME = { recorded: { chat: true, summary: false, photo: true, measurement: false }, measurementAvailable: true };
+
+test("choices saved or declined on one device are never asked for again on another or after a reinstall", async () => {
+  for (const privacyChoices of [ALL_DECLINED, SAVED_SOME]) {
+    const reads = [];
+    const newDevice = loadOnboardingModule({
+      asyncStorage: createAsyncStorage(), session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT,
+      privacyChoices, privacyReads: reads,
+    });
+    assert.equal(await newDevice.getOnboardingGateState(), "complete");
+    // Remembered on this device after one server read.
+    assert.equal(await newDevice.getOnboardingGateState(), "complete");
+    assert.equal(reads.length, 1);
+  }
+  // Even a brand-new account flow on a second device skips straight past it.
+  const second = loadOnboardingModule({
+    asyncStorage: createAsyncStorage(), session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT,
+    profile: null, publicProfile: null, privacyChoices: ALL_DECLINED,
+  });
+  await second.markNewAccountSetupPending(USER_ID);
+  assert.equal(await second.getOnboardingGateState({ requiresAppleHealthStep: true }), "needs_profile");
+});
+
+test("offline or partly saved choices never count as decided, so the step comes back when it can be answered", async () => {
+  const asyncStorage = createAsyncStorage();
+  const offline = loadOnboardingModule({
+    asyncStorage, session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT, privacyError: new Error("offline"),
+  });
+  assert.equal(await offline.getOnboardingGateState(), "complete", "offline never blocks the app");
+  assert.equal(privacyMarker(asyncStorage), undefined, "nothing is remembered from a failed read");
+  const online = loadOnboardingModule({
+    asyncStorage, session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT,
+    privacyChoices: { recorded: { chat: false, summary: false, photo: null, measurement: null }, measurementAvailable: true },
+  });
+  assert.equal(await online.getOnboardingGateState(), "needs_privacy");
+});
+
+test("new privacy wording asks every member again, even on a device that was already asked", async () => {
+  const asyncStorage = createAsyncStorage();
+  const v1 = loadOnboardingModule({ asyncStorage, session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT });
+  assert.equal(await v1.getOnboardingGateState(), "complete");
+  assert.equal(privacyMarker(asyncStorage), "1", "the marker records the wording version");
+  const v2 = loadOnboardingModule({
+    asyncStorage, session: REAL_SESSION, accountSetupCompletion: COMPLETED_ACCOUNT, privacyVersion: 2,
+    // Choices recorded under version 1 don't count for version 2.
+    privacyChoices: { recorded: { chat: null, summary: null, photo: null, measurement: null }, measurementAvailable: true },
+  });
+  assert.equal(await v2.getOnboardingGateState(), "needs_privacy");
+});
+

@@ -5,6 +5,7 @@ import {
   authenticateSupabaseUser,
 } from "../_shared/revenuecat.ts";
 import {
+  CATALOGUE_PAGE_SIZE,
   runFederatedProductSearch,
   validateFederatedSearchRequest,
 } from "../_shared/federated-product-search-policy.js";
@@ -86,7 +87,7 @@ Deno.serve(async (req) => {
         go_upc: 250,
       },
       limits: {
-        master: 12,
+        master: CATALOGUE_PAGE_SIZE,
         dsld_cache: 8,
         dsld: 8,
         ean_search: 12,

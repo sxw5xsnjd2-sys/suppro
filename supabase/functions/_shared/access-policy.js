@@ -15,8 +15,10 @@ export const STACK_VIEW_SESSION_TTL_SECONDS = 900
 
 // Adding a product the server confirmed is missing is free (migration
 // 202612100001_add_scan_recovery.sql). A recovery lasts an hour, allows a few
-// photo attempts, and a member can have a limited number a month, so a
-// made-up barcode can't become a source of unlimited free photo scans.
+// photo attempts, and a member can start a limited number a month, so a
+// made-up barcode can't become a source of unlimited free photo scans. One is
+// used when its first photos are processed, not when the barcode isn't found
+// (20261217110000_count_recoveries_when_photos_start.sql).
 export const SCAN_RECOVERY_TTL_SECONDS = 3600
 export const SCAN_RECOVERY_MAX_ATTEMPTS = 5
 export const SCAN_RECOVERY_MONTHLY_LIMIT = 10
@@ -279,7 +281,8 @@ export function interpretScanAdmission(admission) {
 }
 
 // Maps a record_scan_recovery_attempt() result. Nothing here ever charges a
-// scan: past the attempt limit the member starts a new scan.
+// scan: past the attempt limit the member starts a new scan, and past the
+// monthly limit the photos aren't processed.
 export function interpretRecoveryAttempt(attempt) {
   const status = trimString(attempt?.status)
   if (status === "recovery") return { action: "proceed" }
@@ -294,6 +297,7 @@ export function interpretRecoveryAttempt(attempt) {
       },
     }
   }
+  if (status === "recovery_limit") return interpretScanAdmission(attempt)
   return interpretScanAdmission({
     status: status === "operation_conflict" ? "operation_conflict" : "operation_closed",
   })

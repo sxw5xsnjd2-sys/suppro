@@ -6,10 +6,10 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text, TextInput } from "@/components/common/ui/AppText";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -25,6 +25,7 @@ import {
 import { appTheme, shadows, spacing, typography } from "@/theme";
 import { SUPPLEMENT_ROUTES } from "@/features/supplements/types";
 import { useSupplementsStore } from "@/features/supplements/store";
+import { useDoseField } from "@/features/supplements/useDoseField";
 import { Icon } from "@/features/supplements/icons/Icon";
 import {
   DoseTimePicker,
@@ -265,6 +266,7 @@ const DAYS = [
 ];
 
 export default function SupplementModal() {
+  const largeText = useLargeText();
   const insets = useSafeAreaInsets();
   const {
     newCatalogId,
@@ -310,7 +312,11 @@ export default function SupplementModal() {
     supplement?.customSupplementId ?? supplement?.custom_supplement_id ?? null
   );
   const [saving, setSaving] = useState(false);
-  const [dose, setDose] = useState(supplement?.dose ?? "");
+  const { dose, changeDose, doseHelperText } = useDoseField({
+    savedDose: supplement?.dose,
+    catalogId,
+    isEdit,
+  });
   const [route, setRoute] = useState(supplement?.route ?? "tablet");
   const [timeMinutes, setTimeMinutes] = useState(initialTimeMinutes);
   const [startDate, setStartDate] = useState(
@@ -675,11 +681,11 @@ export default function SupplementModal() {
               </Pressable>
             </AppFormField>
 
-            <AppFormField label="Dose">
+            <AppFormField label="Dose" helperText={doseHelperText}>
               <TextInput
                 value={dose}
-                onChangeText={setDose}
-                placeholder="e.g. 1 capsule, 2000 IU"
+                onChangeText={changeDose}
+                placeholder={largeText ? "e.g. 2000 IU" : "e.g. 1 capsule, 2000 IU"}
                 placeholderTextColor={appTheme.input.placeholder}
                 style={styles.textInput}
               />
@@ -741,10 +747,10 @@ export default function SupplementModal() {
             titleStyle={styles.sectionTitle}
             subtitleStyle={styles.sectionSubtitle}
           >
-            <View style={styles.dateRow}>
+            <View style={[styles.dateRow, largeText && styles.dateRowStacked]}>
               <AppFormField
                 label="Start date"
-                style={styles.dateFieldBlock}
+                style={largeText ? undefined : styles.dateFieldBlock}
                 errorText={
                   !startDateValid || !chronologicalValid
                     ? dateValidationMessage
@@ -769,7 +775,7 @@ export default function SupplementModal() {
 
               <AppFormField
                 label="End date"
-                style={styles.dateFieldBlock}
+                style={largeText ? undefined : styles.dateFieldBlock}
                 helperText={endDate ? "Tap below to set ongoing." : "Optional"}
                 errorText={
                   !endDateValid || !chronologicalValid
@@ -829,7 +835,7 @@ export default function SupplementModal() {
               </AppFormField>
             ) : (
               <AppFormField label="Days">
-                <View style={styles.daysRow}>
+                <View style={[styles.daysRow, largeText && styles.daysRowLarge]}>
                   {DAYS.map((day) => {
                     const active = daysOfWeek.includes(day.value);
 
@@ -841,6 +847,7 @@ export default function SupplementModal() {
                         onPress={() => toggleDay(day.value)}
                         style={({ pressed }) => [
                           styles.dayPill,
+                          largeText && styles.dayPillLarge,
                           active && styles.dayPillActive,
                           pressed && styles.pressedOption,
                         ]}
@@ -855,6 +862,7 @@ export default function SupplementModal() {
                           />
                         ) : null}
                         <Text
+                          maxFontSizeMultiplier={2}
                           style={[
                             styles.dayText,
                             active && styles.dayTextActive,
@@ -993,6 +1001,7 @@ const styles = StyleSheet.create({
   },
   searchField: {
     flexDirection: "row",
+    paddingVertical: 8,
     alignItems: "center",
     minHeight: 52,
     borderRadius: appTheme.input.radius,
@@ -1018,6 +1027,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   routeOption: {
+    maxWidth: "100%",
     minHeight: 44,
     flexDirection: "row",
     alignItems: "center",
@@ -1052,6 +1062,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
   },
   routeLabel: {
+    flexShrink: 1,
     position: "relative",
     zIndex: 1,
     fontSize: 13,
@@ -1068,6 +1079,10 @@ const styles = StyleSheet.create({
   dateRow: {
     flexDirection: "row",
     gap: spacing.sm,
+  },
+  dateRowStacked: {
+    flexDirection: "column",
+    gap: 0,
   },
   dateFieldBlock: {
     flex: 1,
@@ -1109,6 +1124,7 @@ const styles = StyleSheet.create({
     borderColor: appTheme.colors.borderSubtle,
   },
   scheduleSummaryText: {
+    flexShrink: 1,
     fontSize: 15,
     lineHeight: 20,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -1124,6 +1140,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  // Large text: bigger circles, over two lines.
+  daysRowLarge: {
+    flexWrap: "wrap",
+    justifyContent: "flex-start",
+  },
+  dayPillLarge: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+  },
   dayPillActive: {
     backgroundColor: "transparent",
     borderColor: "rgba(20,20,20,0.14)",
@@ -1131,7 +1157,7 @@ const styles = StyleSheet.create({
   },
   dayPillGradient: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 20,
+    borderRadius: 28,
   },
   dayText: {
     position: "relative",

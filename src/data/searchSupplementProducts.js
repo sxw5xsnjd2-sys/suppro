@@ -156,7 +156,7 @@ async function getAuthenticatedAccessToken() {
   return getNonAnonymousAccessToken(data?.session);
 }
 
-async function invokeFederatedSearch(normalizedQuery, requestId, signal) {
+async function invokeFederatedSearch(normalizedQuery, requestId, signal, offset = 0) {
   if (normalizedQuery.length < MIN_EDGE_QUERY_LENGTH) {
     return {
       results: [],
@@ -186,7 +186,9 @@ async function invokeFederatedSearch(normalizedQuery, requestId, signal) {
     "search-supplement-products",
     {
       headers: { Authorization: `Bearer ${accessToken}` },
-      body: { query: normalizedQuery, requestId },
+      body: offset
+        ? { query: normalizedQuery, requestId, offset }
+        : { query: normalizedQuery, requestId },
       signal,
     },
   );
@@ -217,7 +219,27 @@ async function invokeFederatedSearch(normalizedQuery, requestId, signal) {
   return {
     results: (data?.results ?? []).map(normalizeEdgeProduct).filter(Boolean),
     sources: data?.sources ?? {},
+    nextOffset: Number.isInteger(data?.nextOffset) ? data.nextOffset : null,
   };
+}
+
+// The next page of SUPPRO's own products for a search already on screen. Throws
+// if it can't be loaded, so the screen can offer to try again.
+export async function searchMoreSupplementProducts(query, offset, { signal } = {}) {
+  const page = await invokeFederatedSearch(
+    normalizeMobileSearchQuery(query),
+    `mobile-search-${Date.now()}-${offset}`,
+    signal,
+    offset,
+  );
+  if (signal?.aborted) throw createAbortError();
+  if (page.error || page.sources?.master?.status !== "success") {
+    throw new Error(page.error?.message || "Could not load more products.");
+  }
+  const [section] = await hydrateCanonicalSearchResultScores([
+    { key: "products", data: page.results },
+  ]);
+  return { products: section.data, nextOffset: page.nextOffset };
 }
 
 export async function searchSupplementProducts(
@@ -259,6 +281,7 @@ export async function searchSupplementProducts(
     normalizedQuery,
     ...composed,
     sections,
+    nextOffset: edge.nextOffset ?? null,
   };
 }
 

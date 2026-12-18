@@ -1,5 +1,6 @@
 import React, { forwardRef } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { TextInput } from "@/components/common/ui/AppText";
 import { appTheme, typography } from "@/theme";
 
 export const AppTextInput = forwardRef(function AppTextInput(

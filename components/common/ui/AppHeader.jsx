@@ -1,5 +1,7 @@
 import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { appTheme, spacing, typography } from "@/theme";
 import { GradientHeader } from "@/components/common/ui/GradientHeader";
 
@@ -19,6 +21,7 @@ export function AppHeader({
   titleNumberOfLines,
   titleEllipsizeMode,
 }) {
+  const largeText = useLargeText();
   const hasTextTitle =
     typeof title === "string" || typeof title === "number";
 
@@ -37,7 +40,7 @@ export function AppHeader({
       )}
 
       {(title || titleAccessory) && (
-        <View style={[styles.titleRow, titleRowStyle]}>
+        <View style={[styles.titleRow, titleRowStyle, largeText && styles.titleRowLarge]}>
           {hasTextTitle ? (
             <Text
               style={[styles.title, titleStyle]}
@@ -80,6 +83,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: spacing.sm,
+  },
+  // Large text: a title that needs the whole line moves what sits beside it
+  // to the next one.
+  titleRowLarge: {
+    flexWrap: "wrap",
   },
   title: {
     flexShrink: 1,

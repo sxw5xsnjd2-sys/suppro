@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { StyleSheet, useWindowDimensions, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { useIsFocused } from "@react-navigation/native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { LinearGradient } from "expo-linear-gradient";
@@ -21,6 +23,7 @@ import { getEffectiveEntries } from "@/features/health/selectors";
 import { getTrackedSupplementEvidenceScores } from "@/features/supplements/getTrackedSupplementEvidenceScores";
 import { isSupplementScheduledOnDate } from "@/features/supplements/schedule";
 import { computeMetricImprovement } from "@/features/health/metricTrends";
+import { pluralise } from "@src/lib/pluralise";
 
 const PERIOD_FILTERS = [
   { key: "daily", label: "Daily", days: 1 },
@@ -101,7 +104,7 @@ function AdherenceArc({ score, taken, planned }) {
   const progress = Math.min(Math.max(score, 0), 100) / 100;
   const strokeDashoffset =
     ADHERENCE_ARC_CIRCUMFERENCE * (1 - progress);
-  const doseCaption = `${taken}/${planned || 0} doses`;
+  const doseCaption = `${taken}/${pluralise(planned || 0, "dose")}`;
   const center = ADHERENCE_ARC_SIZE / 2;
   const [startColor, midColor, endColor] = appTheme.ring.colors;
 
@@ -109,7 +112,7 @@ function AdherenceArc({ score, taken, planned }) {
     <View
       accessible
       accessibilityRole="image"
-      accessibilityLabel={`${score}% adherence, ${taken} of ${planned} doses taken`}
+      accessibilityLabel={`${score}% adherence, ${taken} of ${pluralise(planned, "dose")} taken`}
       style={styles.adherenceArcWrap}
     >
       <Svg
@@ -148,11 +151,11 @@ function AdherenceArc({ score, taken, planned }) {
         ) : null}
       </Svg>
       <View pointerEvents="none" style={styles.adherenceArcCenter}>
-        <Text style={styles.adherenceArcValue}>
+        <Text maxFontSizeMultiplier={1.1} style={styles.adherenceArcValue}>
           {score}
-          <Text style={styles.adherenceArcPercent}>%</Text>
+          <Text maxFontSizeMultiplier={1.1} style={styles.adherenceArcPercent}>%</Text>
         </Text>
-        <Text style={styles.adherenceArcCaption}>{doseCaption}</Text>
+        <Text maxFontSizeMultiplier={1.3} style={styles.adherenceArcCaption}>{doseCaption}</Text>
       </View>
     </View>
   );
@@ -217,7 +220,7 @@ function TierBadge({ count, tone }) {
           end={{ x: 1, y: 1 }}
           style={[styles.tierBadge, styles.tierBadgeMetal, { borderColor: metal.rim }]}
         >
-          <Text style={[styles.tierBadgeValue, { color: metal.ink }]}>{count}</Text>
+          <Text maxFontSizeMultiplier={1.4} style={[styles.tierBadgeValue, { color: metal.ink }]}>{count}</Text>
         </LinearGradient>
       </View>
     );
@@ -225,7 +228,7 @@ function TierBadge({ count, tone }) {
 
   return (
     <View style={[styles.tierBadge, { backgroundColor: tone.soft }]}>
-      <Text style={[styles.tierBadgeValue, { color: tone.ink }]}>{count}</Text>
+      <Text maxFontSizeMultiplier={1.4} style={[styles.tierBadgeValue, { color: tone.ink }]}>{count}</Text>
     </View>
   );
 }
@@ -238,19 +241,20 @@ function QualitativeTierRow({
   empty = false,
   detailNumberOfLines,
 }) {
+  const largeText = useLargeText();
   const toneConfig = tierToneConfig[tone];
   const markColor = toneConfig.metal
     ? appTheme.metals[toneConfig.metal].solid
     : toneConfig.ink;
 
   return (
-    <View style={styles.qualitativeRow}>
+    <View style={[styles.qualitativeRow, largeText && styles.qualitativeRowTop]}>
       <TierBadge count={count} tone={toneConfig} />
 
       <View style={styles.qualitativeCopy}>
         <Text style={styles.qualitativeTitle}>{title}</Text>
         <Text
-          numberOfLines={detailNumberOfLines}
+          numberOfLines={largeText ? undefined : detailNumberOfLines}
           style={[
             styles.qualitativeDetail,
             empty && styles.qualitativeDetailEmpty,
@@ -260,7 +264,7 @@ function QualitativeTierRow({
         </Text>
       </View>
 
-      <DensityCapsules count={count} color={markColor} />
+      {largeText ? null : <DensityCapsules count={count} color={markColor} />}
     </View>
   );
 }
@@ -270,10 +274,18 @@ function InsetDivider() {
 }
 
 function TrendStatCell({ label, value, arrow, tone }) {
+  const largeText = useLargeText();
+
   return (
-    <View style={[styles.trendStatCell, { backgroundColor: tone.soft }]}>
-      <View style={styles.trendStatIcon}>
-        <Text style={[styles.trendStatArrow, { color: tone.ink }]}>{arrow}</Text>
+    <View
+      style={[
+        styles.trendStatCell,
+        largeText && styles.trendStatCellRow,
+        { backgroundColor: tone.soft },
+      ]}
+    >
+      <View style={[styles.trendStatIcon, largeText && styles.trendStatIconRow]}>
+        <Text maxFontSizeMultiplier={1.4} style={[styles.trendStatArrow, { color: tone.ink }]}>{arrow}</Text>
       </View>
       <Text style={styles.trendStatValue}>{value}</Text>
       <Text style={[styles.trendStatLabel, { color: tone.ink }]}>{label}</Text>
@@ -284,6 +296,7 @@ function TrendStatCell({ label, value, arrow, tone }) {
 export function StatsContent() {
   const isFocused = useIsFocused();
   const { width } = useWindowDimensions();
+  const largeText = useLargeText();
   const supplements = useSupplementsStore((s) => s.supplements);
   const takenTimesByDate = useSupplementsStore((s) => s.takenTimesByDate);
   const healthEntries = useHealthStore((s) => getEffectiveEntries(s));
@@ -430,7 +443,7 @@ export function StatsContent() {
       : missedDelta > 0
       ? { color: appTheme.tones.caution.ink }
       : null;
-  const stacksAdherenceCard = width < 360;
+  const stacksAdherenceCard = largeText || width < 360;
 
   const streakStats = useMemo(() => {
     let longestStreak = 0;
@@ -513,7 +526,7 @@ export function StatsContent() {
           label: item.label,
           summary: `${item.delta > 0 ? "+" : ""}${formatNumber(item.delta)}${
             item.metric?.unit ? ` ${item.metric.unit}` : ""
-          } over ${item.sampleSize} entries`,
+          } over ${pluralise(item.sampleSize, "entry", "entries")}`,
         })),
     [metricImprovement]
   );
@@ -529,7 +542,7 @@ export function StatsContent() {
           label: item.label,
           summary: `${item.delta > 0 ? "+" : ""}${formatNumber(item.delta)}${
             item.metric?.unit ? ` ${item.metric.unit}` : ""
-          } over ${item.sampleSize} entries`,
+          } over ${pluralise(item.sampleSize, "entry", "entries")}`,
         })),
     [metricImprovement]
   );
@@ -580,13 +593,13 @@ export function StatsContent() {
             <View style={styles.adherenceMetricDivider} />
             <AdherenceMiniMetric
               label="Current streak"
-              value={`${streakStats.currentStreak} days`}
+              value={pluralise(streakStats.currentStreak, "day")}
               iconName="flame"
             />
             <View style={styles.adherenceMetricDivider} />
             <AdherenceMiniMetric
               label="Longest streak"
-              value={`${streakStats.longestStreak} days`}
+              value={pluralise(streakStats.longestStreak, "day")}
               iconName="sparkles"
             />
           </View>
@@ -648,7 +661,7 @@ export function StatsContent() {
         />
 
         <PrimaryCard style={styles.listCard}>
-          <View style={styles.metricCountsGrid}>
+          <View style={[styles.metricCountsGrid, largeText && styles.metricCountsStacked]}>
             <TrendStatCell
               label="Improved"
               value={String(metricImprovement.improvedCount)}
@@ -844,6 +857,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: 14,
   },
+  qualitativeRowTop: {
+    alignItems: "flex-start",
+  },
   tierBadgeShell: {
     borderRadius: 20,
     shadowOpacity: 0.3,
@@ -906,6 +922,9 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     padding: spacing.md,
   },
+  metricCountsStacked: {
+    flexDirection: "column",
+  },
   trendStatCell: {
     flex: 1,
     alignItems: "center",
@@ -914,6 +933,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 12,
     borderRadius: 16,
+  },
+  // Large text: one line each (arrow, number, label) down the card.
+  trendStatCellRow: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "flex-start",
+    columnGap: 12,
+    minHeight: 0,
+    paddingHorizontal: 14,
+  },
+  trendStatIconRow: {
+    marginBottom: 0,
   },
   trendStatIcon: {
     width: 26,

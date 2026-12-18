@@ -63,7 +63,13 @@ test("the scan-limit paywall opens once, pauses after closing and leaves the cam
   const focus = between(scanner, "useEffect(() => {\n    if (!isFocused) {", "}, [isFocused, refreshAccountAccess, resetScan]);");
   assert.match(
     focus,
-    /if \(paywallState\.openedSinceFocus\) \{\s*paywallState\.openedSinceFocus = false;\s*paywallState\.closedAt = Date\.now\(\);\s*\}\s*resetScan\(\);\s*setHasScanned\(false\);\s*hasScannedRef\.current = false;/u
+    /if \(paywallState\.openedSinceFocus\) \{\s*paywallState\.openedSinceFocus = false;\s*paywallState\.closedAt = Date\.now\(\);\s*\}[\s\S]*?resetScan\(\);\s*setHasScanned\(false\);\s*hasScannedRef\.current = false;/u
+  );
+  // The one return that keeps the scan is Privacy Settings opened from a
+  // missing product (scannerPrivacyReturn.test.mjs), never the paywall.
+  assert.match(
+    focus,
+    /if \(\s*kept &&[^{]*\{\s*refreshAccountAccess\(\);\s*return;\s*\}\s*resetScan\(\);/u
   );
   // Detection is never switched off by the allowance.
   assert.match(scanner, /onBarcodeScanned=\{isProcessingScan \? undefined : handleBarcodeScanned\}/u);

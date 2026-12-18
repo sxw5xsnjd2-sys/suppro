@@ -10,10 +10,11 @@ import {
   ScrollView,
   Share,
   StyleSheet,
-  Text,
   TextInput,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams } from "expo-router";
@@ -88,6 +89,8 @@ import { BenefitIconBadge } from "@/features/supplements/components/BenefitIconB
 import { logDoseContractDiagnostic } from "@/features/supplements/doseNormalization";
 import { useSupplementsStore } from "@/features/supplements/store";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
+import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
+import { confirmAiPermissionBeforeStart } from "@/features/privacy/aiPermissions";
 import { PremiumLockedCard } from "@/features/me/components/PremiumLockedCard";
 import { fetchPremiumContent } from "@src/data/premiumContentApi";
 import { resolveBackNavigationAction } from "@/features/subscriptions/accessPolicy";
@@ -100,6 +103,8 @@ import {
 import { appTheme, gradients, typography } from "@/theme";
 import { buildSupplementReferenceItems } from "@src/data/buildLinkedSupplementPayload";
 import { getSupplementById } from "@src/data/getSupplement";
+import { breakAfterSlash } from "@src/lib/breakAfterSlash";
+import { pluralise } from "@src/lib/pluralise";
 import { enrichProductImageIfNeeded } from "@src/lib/productImages";
 import {
   createLatencyStartMarker,
@@ -440,6 +445,9 @@ function ReferenceRow({ reference, onPress }) {
   );
 }
 
+// The score sits inside a gauge of a fixed size, and is large already.
+const LARGEST_SCORE_SCALE = 1.15;
+
 function AnimatedScoreValue({ progressValue, score, style }) {
   const finalScore = Math.round(clampEvidenceScore(score));
   const animatedProps = useAnimatedProps(() => {
@@ -457,6 +465,7 @@ function AnimatedScoreValue({ progressValue, score, style }) {
       animatedProps={animatedProps}
       caretHidden
       defaultValue="0/100"
+      maxFontSizeMultiplier={LARGEST_SCORE_SCALE}
       editable={false}
       pointerEvents="none"
       style={style}
@@ -540,7 +549,10 @@ function EvidenceRatingGauge({ progressValue, toneScore }) {
       </Svg>
 
       <View pointerEvents="none" style={styles.gaugeTextWrap}>
-        <Text style={[styles.gaugeEyebrow, { color: palette.textColor }]}>
+        <Text
+          maxFontSizeMultiplier={1.5}
+          style={[styles.gaugeEyebrow, { color: palette.textColor }]}
+        >
           Overall score
         </Text>
         {hasRating ? (
@@ -551,6 +563,7 @@ function EvidenceRatingGauge({ progressValue, toneScore }) {
           />
         ) : (
           <Text
+            maxFontSizeMultiplier={LARGEST_SCORE_SCALE}
             style={[
               styles.gaugeValue,
               styles.gaugeValueUnavailable,
@@ -737,6 +750,7 @@ function BenefitGridCard({
   onBenefitPress,
   supplementEvidence,
 }) {
+  const largeText = useLargeText();
   const BenefitIcon = getBenefitIconComponent(benefit.label);
   const evidenceSource =
     Array.isArray(benefit?.evidenceItems) && benefit.evidenceItems.length
@@ -754,6 +768,7 @@ function BenefitGridCard({
       onPress={onPress}
       style={({ pressed }) => [
         styles.benefitGridCard,
+        largeText && styles.benefitGridCardWide,
         open && styles.benefitGridCardOpen,
         dimmed && styles.benefitGridCardDimmed,
         pressed && styles.benefitGridCardPressed,
@@ -786,10 +801,16 @@ function BenefitGridCard({
         </View>
       </View>
 
-      <Text style={styles.benefitGridLabel} numberOfLines={2}>
-        {benefit.label}
+      <Text
+        style={styles.benefitGridLabel}
+        numberOfLines={largeText ? undefined : 2}
+      >
+        {breakAfterSlash(benefit.label)}
       </Text>
-      <Text style={styles.benefitGridMeta} numberOfLines={2}>
+      <Text
+        style={styles.benefitGridMeta}
+        numberOfLines={largeText ? undefined : 2}
+      >
         {getBenefitRankText(benefit, ranking)}
       </Text>
 
@@ -960,9 +981,11 @@ function BenefitSectionHeader({
   rightTitle = "Score",
   showRightGroup = true,
 }) {
+  const largeText = useLargeText();
+
   return (
     <>
-      <View style={styles.benefitHeaderRow}>
+      <View style={[styles.benefitHeaderRow, largeText && styles.benefitHeaderRowLarge]}>
         <Text style={styles.benefitHeaderText}>{leftTitle}</Text>
         {showRightGroup ? (
           <View style={styles.benefitHeaderRightGroup}>
@@ -1033,21 +1056,26 @@ function VerifiedInfoModal({ visible, onClose }) {
             <Text style={styles.verifiedSheetTitle}>Verified</Text>
           </View>
 
-          <Text style={styles.verifiedSheetBody}>
-            This badge means the supplement has been reviewed and meets our
-            standards for safety, quality, and trust.
-          </Text>
+          <ScrollView
+            style={styles.verifiedSheetScroll}
+            showsVerticalScrollIndicator={false}
+          >
+            <Text style={styles.verifiedSheetBody}>
+              This badge means the supplement has been reviewed and meets our
+              standards for safety, quality, and trust.
+            </Text>
 
-          <Text style={styles.verifiedSheetBody}>
-            {"It's typically given to products that use well-known, widely "}
-            {
-              "accepted ingredients, are considered safe when used as directed, "
-            }
-            {
-              "come from reputable brands with good manufacturing practices, and "
-            }
-            {"are popular among users with consistent, positive usage."}
-          </Text>
+            <Text style={styles.verifiedSheetBody}>
+              {"It's typically given to products that use well-known, widely "}
+              {
+                "accepted ingredients, are considered safe when used as directed, "
+              }
+              {
+                "come from reputable brands with good manufacturing practices, and "
+              }
+              {"are popular among users with consistent, positive usage."}
+            </Text>
+          </ScrollView>
 
           <Pressable
             accessibilityRole="button"
@@ -1085,6 +1113,7 @@ function BenefitRow({
   showRanking = true,
   productBenefitDriver = null,
 }) {
+  const largeText = useLargeText();
   const BenefitIcon = getBenefitIconComponent(benefit.label);
   const evidenceSource =
     Array.isArray(benefit?.evidenceItems) && benefit.evidenceItems.length
@@ -1116,14 +1145,14 @@ function BenefitRow({
         pressed && styles.benefitRowPressed,
       ]}
     >
-      <View style={styles.benefitRowTop}>
-        <View style={styles.benefitRowLeft}>
+      <View style={[styles.benefitRowTop, largeText && styles.benefitRowTopStacked]}>
+        <View style={[styles.benefitRowLeft, largeText && styles.benefitRowLeftStacked]}>
           <View style={styles.benefitIconWrap}>
             <BenefitIcon width={20} height={20} />
           </View>
 
           <View style={styles.benefitCopy}>
-            <Text style={styles.benefitLabel}>{benefit.label}</Text>
+            <Text style={styles.benefitLabel}>{breakAfterSlash(benefit.label)}</Text>
             {showRanking ? (
               <Text style={styles.benefitMeta}>
                 {getBenefitRankText(benefit, ranking)}
@@ -1136,6 +1165,7 @@ function BenefitRow({
           style={[
             styles.benefitRight,
             showProductBenefitScore && styles.benefitRightProduct,
+            largeText && styles.benefitRightStacked,
           ]}
         >
           {showRanking ? (
@@ -1203,6 +1233,7 @@ function BenefitRow({
 }
 
 export default function SupplementInfoModal() {
+  const largeText = useLargeText();
   const {
     hasActiveAccess,
     isResolved,
@@ -2213,7 +2244,7 @@ export default function SupplementInfoModal() {
     });
   };
 
-  const handleImproveScanWithPhotos = () => {
+  const handleImproveScanWithPhotos = async () => {
     if (!requireSubscriptionAccess("photo_rescue")) {
       return;
     }
@@ -2233,6 +2264,16 @@ export default function SupplementInfoModal() {
         { text: "Not now", style: "cancel" },
         { text: "See SUPPRO Premium", onPress: () => openSubscriptionPaywall() },
       ]);
+      return;
+    }
+
+    // Label photos go to AI services: check the member's privacy choice
+    // before the camera opens (the same prompt as the scanner's).
+    const accountId = useAccountAccessStore.getState().accountId;
+    if (
+      !(await confirmAiPermissionBeforeStart(accountId, "photo")) ||
+      useAccountAccessStore.getState().accountId !== accountId
+    ) {
       return;
     }
 
@@ -2523,7 +2564,7 @@ export default function SupplementInfoModal() {
           <View pointerEvents="none" style={styles.modalHeaderRow}>
             <View style={styles.modalBrandLockup}>
               <Image source={SupproLogoDark} style={styles.modalBrandLogo} />
-              <Text style={styles.modalBrandText}>SUPPRO</Text>
+              <Text maxFontSizeMultiplier={1.35} style={styles.modalBrandText}>SUPPRO</Text>
             </View>
           </View>
 
@@ -2590,7 +2631,7 @@ export default function SupplementInfoModal() {
             ]}
           >
             {!isProductNotRecognizedFailure ? (
-              <View style={styles.titleRow}>
+              <View style={[styles.titleRow, largeText && styles.titleRowStacked]}>
                 {shouldShowProductImage ? (
                   <View
                     style={[
@@ -2614,7 +2655,7 @@ export default function SupplementInfoModal() {
                     )}
                   </View>
                 ) : null}
-                <View style={styles.titleCopy}>
+                <View style={[styles.titleCopy, largeText && styles.titleCopyStacked]}>
                   <View
                     style={[
                       styles.titleTextGroup,
@@ -2956,7 +2997,7 @@ export default function SupplementInfoModal() {
                     {hiddenBenefitCount > 0 ? (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={`${hiddenBenefitCount} more benefits`}
+                        accessibilityLabel={pluralise(hiddenBenefitCount, "more benefit")}
                         onPress={() => setShowAllBenefits(true)}
                         style={({ pressed }) => [
                           styles.moreBenefitsRow,
@@ -2966,7 +3007,7 @@ export default function SupplementInfoModal() {
                         ]}
                       >
                         <Text style={styles.moreBenefitsText}>
-                          {`${hiddenBenefitCount} more benefits`}
+                          {pluralise(hiddenBenefitCount, "more benefit")}
                         </Text>
                         <Ionicons
                           name="chevron-forward"
@@ -3234,7 +3275,7 @@ export default function SupplementInfoModal() {
                       {hiddenIngredientCount > 0 ? (
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`Show ${hiddenIngredientCount} more ingredients`}
+                          accessibilityLabel={`Show ${pluralise(hiddenIngredientCount, "more ingredient")}`}
                           onPress={() => setShowAllIngredients(true)}
                           style={({ pressed }) => [
                             styles.moreBenefitsRow,
@@ -3242,7 +3283,7 @@ export default function SupplementInfoModal() {
                           ]}
                         >
                           <Text style={styles.moreBenefitsText}>
-                            {`+ ${hiddenIngredientCount} more ingredients`}
+                            {`+ ${pluralise(hiddenIngredientCount, "more ingredient")}`}
                           </Text>
                           <Ionicons
                             name="chevron-forward"
@@ -3389,6 +3430,7 @@ export default function SupplementInfoModal() {
         <Text
           numberOfLines={1}
           ellipsizeMode="tail"
+          maxFontSizeMultiplier={1.6}
           style={styles.compactHeaderTitle}
         >
           {fallbackName}
@@ -3513,6 +3555,7 @@ const styles = StyleSheet.create({
     zIndex: 20,
   },
   toast: {
+    maxWidth: "90%",
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -3527,6 +3570,7 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   toastText: {
+    flexShrink: 1,
     fontSize: 13,
     lineHeight: 16,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -3559,6 +3603,15 @@ const styles = StyleSheet.create({
   },
   productImagePlaceholderIcon: {
     opacity: 0.48,
+  },
+  titleRowStacked: {
+    flexDirection: "column",
+  },
+  titleCopyStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    alignSelf: "stretch",
   },
   titleCopy: {
     flex: 1,
@@ -3628,6 +3681,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerAction: {
+    maxWidth: "100%",
     flexDirection: "row",
     alignItems: "center",
     minHeight: 34,
@@ -3673,6 +3727,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerActionAccentText: {
+    flexShrink: 1,
     fontSize: 13,
     lineHeight: 16,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -3689,6 +3744,7 @@ const styles = StyleSheet.create({
     opacity: 0.45,
   },
   headerActionText: {
+    flexShrink: 1,
     marginLeft: 6,
     fontSize: 13,
     lineHeight: 16,
@@ -3870,11 +3926,17 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingRight: 18,
   },
+  benefitHeaderRowLarge: {
+    flexWrap: "wrap",
+    columnGap: 16,
+  },
   benefitHeaderRightGroup: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
   },
   benefitHeaderText: {
+    flexShrink: 1,
     fontSize: 14,
     lineHeight: 18,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -3926,6 +3988,10 @@ const styles = StyleSheet.create({
     backgroundColor: "#F8F8FA",
     borderWidth: 1,
     borderColor: appTheme.colors.borderSubtle,
+  },
+  benefitGridCardWide: {
+    width: "100%",
+    minHeight: 0,
   },
   benefitGridCardOpen: {
     width: "100%",
@@ -4000,6 +4066,17 @@ const styles = StyleSheet.create({
     alignItems: "center",
     minWidth: 0,
   },
+  // Large text: the benefit gets the full width, its score goes underneath.
+  benefitRowTopStacked: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: 8,
+  },
+  benefitRowLeftStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+  },
   benefitIconWrap: {
     width: 20,
     height: 20,
@@ -4035,6 +4112,11 @@ const styles = StyleSheet.create({
   },
   benefitRightProduct: {
     width: 154,
+  },
+  benefitRightStacked: {
+    width: "100%",
+    justifyContent: "space-between",
+    paddingLeft: 32,
   },
   rankingMedalWrap: {
     width: 22,
@@ -4113,6 +4195,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 14,
     backgroundColor: "#F3E5E8",
     marginTop: 2,
@@ -4121,6 +4205,7 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
   benefitCtaText: {
+    flexShrink: 1,
     fontSize: 14,
     lineHeight: 18,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -4139,6 +4224,7 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
   moreBenefitsText: {
+    flexShrink: 1,
     fontSize: 15,
     lineHeight: 18,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -4276,6 +4362,7 @@ const styles = StyleSheet.create({
     rowGap: 4,
   },
   ingredientTitle: {
+    flexShrink: 1,
     fontSize: 14,
     lineHeight: 18,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -4355,6 +4442,7 @@ const styles = StyleSheet.create({
     marginLeft: 1,
   },
   doseStatusPillText: {
+    flexShrink: 1,
     fontSize: 11,
     lineHeight: 15,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -4405,6 +4493,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   detailCardTitle: {
+    flexShrink: 1,
     marginLeft: 8,
     fontSize: 17,
     lineHeight: 20,
@@ -4448,6 +4537,7 @@ const styles = StyleSheet.create({
     color: appTheme.colors.textStrong,
   },
   detailCardLinkWrap: {
+    flexShrink: 1,
     alignSelf: "flex-start",
     borderRadius: 8,
     backgroundColor: "rgba(92,63,168,0.12)",
@@ -4488,6 +4578,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   referencesTitle: {
+    flexShrink: 1,
     marginLeft: 8,
     fontSize: 17,
     lineHeight: 20,
@@ -4588,7 +4679,11 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: "rgba(20,20,20,0.22)",
   },
+  verifiedSheetScroll: {
+    flexGrow: 0,
+  },
   verifiedSheet: {
+    maxHeight: "90%",
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     paddingTop: 20,

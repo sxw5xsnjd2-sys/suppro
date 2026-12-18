@@ -41,10 +41,12 @@ test("research completion explicitly enqueues linked products", () => {
   assert.match(researchScript, /research_pending_supplement_completed/u);
 });
 
-test("canonical product and ingredient persistence explicitly enqueue refresh", () => {
-  assert.match(photoIngestion, /enqueueProductScoreRefresh/u);
+test("canonical product and ingredient persistence score the product in the background", () => {
+  assert.match(photoIngestion, /refreshProductScoreInBackground\(/u);
+  assert.doesNotMatch(photoIngestion, /await refreshProductScore/u);
   assert.match(photoIngestion, /photo_product_ingredients_persisted/u);
-  assert.match(externalIngestion, /enqueueProductScoreRefresh/u);
+  assert.match(externalIngestion, /refreshProductScoreInBackground\(/u);
+  assert.doesNotMatch(externalIngestion, /await refreshProductScore/u);
   assert.match(externalIngestion, /external_product_canonicalized/u);
 });
 

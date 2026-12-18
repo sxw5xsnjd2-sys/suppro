@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -20,6 +22,7 @@ import {
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
 import { appTheme, spacing, typography } from "@/theme";
 import { PremiumLockedCard } from "@/features/me/components/PremiumLockedCard";
+import { breakAfterSlash } from "@src/lib/breakAfterSlash";
 import { fetchPremiumContent } from "@src/data/premiumContentApi";
 
 const BENEFIT_BADGE_COLORS = {
@@ -91,6 +94,7 @@ function normalizeBenefits(rows) {
 }
 
 function RankingSegmentedControl({ value, onChange }) {
+  const largeText = useLargeText();
   const segments = [
     {
       label: "Active ingredients",
@@ -103,7 +107,7 @@ function RankingSegmentedControl({ value, onChange }) {
     <View
       accessibilityRole="tablist"
       accessibilityLabel="Ranking type"
-      style={styles.segmentedControl}
+      style={[styles.segmentedControl, largeText && styles.segmentedControlStacked]}
     >
       {segments.map((segment) => {
         const selected = value === segment.value;
@@ -116,6 +120,7 @@ function RankingSegmentedControl({ value, onChange }) {
             onPress={() => onChange(segment.value)}
             style={({ pressed }) => [
               styles.segmentButton,
+              largeText && styles.segmentButtonStacked,
               selected && styles.segmentButtonSelected,
               pressed && styles.segmentButtonPressed,
             ]}
@@ -141,6 +146,7 @@ function BenefitListItem({
   requireSubscriptionAccess,
   rankingEntity,
 }) {
+  const largeText = useLargeText();
   const Icon = getBenefitIconComponent(item.label);
   const badgeColor =
     BENEFIT_BADGE_COLORS[item.label] ?? appTheme.colors.iconSurfaceMuted;
@@ -175,7 +181,7 @@ function BenefitListItem({
         pressed && styles.benefitItemPressed,
       ]}
     >
-      <View style={styles.benefitLeft}>
+      <View style={[styles.benefitLeft, largeText && styles.benefitLeftStacked]}>
         <BenefitIconBadge
           label={item.label}
           color={badgeColor}
@@ -184,7 +190,9 @@ function BenefitListItem({
           containerSize={32}
           borderRadius={10}
         />
-        <Text style={styles.benefitLabel}>{item.label}</Text>
+        <Text style={[styles.benefitLabel, largeText && styles.benefitLabelStacked]}>
+          {breakAfterSlash(item.label)}
+        </Text>
       </View>
 
       <Ionicons
@@ -206,6 +214,7 @@ export default function RankingsScreen() {
   const [benefits, setBenefits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [showRankingInfo, setShowRankingInfo] = useState(false);
   const [rankingEntity, setRankingEntity] = useState(
     BENEFIT_RANKING_ENTITY_TYPES.ACTIVE_INGREDIENT,
@@ -234,7 +243,7 @@ export default function RankingsScreen() {
       if (error) {
         console.error("Failed to load supplement ranking benefits", error);
         setBenefits([]);
-        setErrorMessage("Could not load ranked benefits.");
+        setErrorMessage("We couldn't load the rankings. Check your connection and try again.");
         setLoading(false);
         return;
       }
@@ -248,7 +257,7 @@ export default function RankingsScreen() {
     return () => {
       active = false;
     };
-  }, [hasActiveAccess]);
+  }, [hasActiveAccess, attempt]);
 
   return (
     <BackdropScreen
@@ -330,6 +339,8 @@ export default function RankingsScreen() {
         <EmptyStateCard
           title="Rankings unavailable"
           description={errorMessage}
+          actionLabel="Try again"
+          onActionPress={() => setAttempt((count) => count + 1)}
         />
       ) : null}
 
@@ -444,6 +455,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  segmentedControlStacked: {
+    flexDirection: "column",
+  },
+  segmentButtonStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+  },
   segmentButtonSelected: {
     backgroundColor: appTheme.colors.surface,
     shadowColor: "#1A1820",
@@ -489,6 +508,7 @@ const styles = StyleSheet.create({
   benefitItem: {
     minHeight: 72,
     paddingHorizontal: appTheme.card.paddingSpacious,
+    paddingVertical: spacing.sm,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -507,6 +527,17 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
+  },
+  // Large text: the icon goes above the name, so long words fit on a line.
+  benefitLeftStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+  },
+  benefitLabelStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    maxWidth: "100%",
   },
   benefitLabel: {
     flex: 1,

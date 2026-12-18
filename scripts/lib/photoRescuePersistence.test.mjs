@@ -85,16 +85,21 @@ const modelExtraction = {
   }],
 };
 
+const callsText = (edge) => JSON.stringify(edge.calls.stored);
 let generation = 0;
 async function photoHandler({
   user = { id: memberId },
   premium = false,
   save = "written",
+  scoringHangs = false,
 } = {}) {
+  const permissions = { measurement: false, allowed: true, reads: 0, allowThrough: Infinity };
   const calls = { rpc: [], model: 0, stored: null, upserts: [] };
   admin = {
     auth: { getUser: async () => ({ data: { user }, error: null }) },
     from(table) {
+      if (table === "measurement_preferences") return query([{ enabled: permissions.measurement }]);
+      if (table === "ai_permissions") return query([{ policy_version: 1, allowed: permissions.allowed && ++permissions.reads <= permissions.allowThrough }]);
       if (table === "supplements") return query([{ id: "vitamin-d", name: "Vitamin D3", status: "approved" }]);
       if (["off_products_ai_classification", "off_products_ai_extraction", "off_products_ai_naming"].includes(table)) {
         return { upsert: async () => { calls.upserts.push(table); return { error: null }; } };
@@ -105,6 +110,7 @@ async function photoHandler({
       calls.rpc.push(name);
       let data = null;
       let error = null;
+      if (scoringHangs && name === "enqueue_product_score_refresh") return new Promise(() => {});
       if (name === "enforce_edge_function_quota") data = { allowed: true };
       if (name === "admit_monthly_usage") {
         data = calls.stored ? { status: "already_succeeded", result: calls.stored } : { status: "reserved" };
@@ -140,18 +146,20 @@ async function photoHandler({
   await import(`../../supabase/functions/scan-supplement-photos/index.ts?photo=${++generation}`);
   const serve = installed;
   return {
-    calls,
+    calls, permissions,
     async send(body = {}) {
       const response = await serve(new Request("https://edge.invalid", {
         method: "POST",
-        headers: { Authorization: "Bearer fixture-member", "Content-Type": "application/json" },
+        headers: { Authorization: "Bearer fixture-member", "Content-Type": "application/json",
+          ...(Object.hasOwn(body, "privacyVersion") && body.privacyVersion == null ? {} : { "x-suppro-ai-privacy": "1" }) },
         body: JSON.stringify({
+          privacyVersion: 1,
           scanSessionId: "1",
           barcode,
           barcodeType: "ean13",
           scanOperationId: operationId,
-          ingredientsImage: "data:image/jpeg;base64,AAAA",
-          productImage: "data:image/jpeg;base64,AAAA",
+          ingredientsImage: "data:image/jpeg;base64,/9j/2gACAf/Z",
+          productImage: "data:image/jpeg;base64,/9j/2gACAf/Z",
           ...body,
         }),
       }));
@@ -160,7 +168,7 @@ async function photoHandler({
   };
 }
 
-test("a photo rescue saves to the catalogue and returns a product id old apps can add to the Stack", async () => {
+test("a photo rescue saves to the catalogue and returns a product id consenting apps can add to the Stack", async () => {
   const edge = await photoHandler();
   const answer = await edge.send();
   assert.equal(answer.status, 200);
@@ -173,6 +181,23 @@ test("a photo rescue saves to the catalogue and returns a product id old apps ca
   assert.deepEqual(order, ["persist_scan_catalogue_product", "finalize_monthly_usage"]);
 });
 
+test("the photo result never waits for scoring, and only a written product is scored", async () => {
+  const usual = await photoHandler();
+  const expected = await usual.send();
+  const stuck = await photoHandler({ scoringHangs: true });
+  const answer = await stuck.send();
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.productId, expected.body.productId);
+  assert.equal(answer.body.ingredients.length, expected.body.ingredients.length);
+  assert.equal(stuck.calls.rpc.filter((name) => name === "finalize_monthly_usage").length, 1, "still charged exactly once");
+  assert.equal(stuck.calls.rpc.filter((name) => name === "enqueue_product_score_refresh").length, 1);
+  assert.equal(stuck.calls.upserts.length, 3, "the other follow-ups still run");
+
+  const protectedRecord = await photoHandler({ save: "protected" });
+  assert.equal((await protectedRecord.send()).status, 200);
+  assert.equal(protectedRecord.calls.rpc.some((name) => /score_refresh/u.test(name)), false);
+});
+
 test("a retry after a dropped response returns the identical answer with no model or catalogue work", async () => {
   const edge = await photoHandler();
   const first = await edge.send();
@@ -182,6 +207,7 @@ test("a retry after a dropped response returns the identical answer with no mode
   assert.equal(retry.status, 200);
   assert.deepEqual(retry.body, first.body);
   assert.equal(retry.body.productId, "catalogue-product");
+  assert.equal(callsText(edge).includes("Supplement Facts"), false);
   assert.equal(edge.calls.model, modelCalls);
   assert.equal(edge.calls.rpc.filter((name) => name === "persist_scan_catalogue_product").length, saves);
   assert.equal(edge.calls.rpc.filter((name) => name === "finalize_monthly_usage").length, 1);
@@ -235,4 +261,40 @@ test("Premium photo scans are never metered and still save to the catalogue", as
   assert.equal(answer.body.productId, "catalogue-product");
   assert.equal(edge.calls.rpc.includes("admit_monthly_usage"), false);
   assert.equal(edge.calls.rpc.includes("finalize_monthly_usage"), false);
+});
+
+test("legacy and revoked photo clients do not dispatch images or consume allowance", async () => {
+  const edge = await photoHandler();
+  assert.equal((await edge.send({ privacyVersion: undefined })).body.code, "ai_privacy_update_required");
+  edge.permissions.allowed = false;
+  assert.equal((await edge.send()).body.code, "ai_permission_required");
+  assert.equal(edge.calls.model, 0);
+  assert.deepEqual(edge.calls.rpc, []);
+});
+
+test("withdrawal between photo admission and model dispatch blocks the provider call", async () => {
+  const edge = await photoHandler();
+  edge.permissions.allowThrough = 1;
+  const answer = await edge.send();
+  assert.equal(answer.body.code, "ai_permission_required");
+  assert.equal(edge.calls.model, 0);
+  assert.equal(edge.calls.rpc.includes("finalize_monthly_usage"), false);
+  assert.equal(edge.calls.rpc.includes("persist_scan_catalogue_product"), false);
+});
+
+test("photo measurement honours preference and ignores stored replays", async () => {
+  settings.AGGREGATE_MEASUREMENT_ENABLED = "true";
+  try {
+    for (const enabled of [false, true]) {
+      const edge = await photoHandler();
+      edge.permissions.measurement = enabled;
+      assert.equal((await edge.send()).status, 200);
+      assert.equal((await edge.send()).status, 200);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(edge.calls.rpc.filter(name => name === "add_measurement_counters").length, Number(enabled));
+      assert.equal(edge.calls.rpc.includes("add_measurement_api_usage"), enabled);
+    }
+  } finally {
+    delete settings.AGGREGATE_MEASUREMENT_ENABLED;
+  }
 });

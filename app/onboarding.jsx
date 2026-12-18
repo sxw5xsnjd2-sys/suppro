@@ -9,6 +9,9 @@ import QuestionnaireScreen from "@src/features/onboarding/QuestionnaireScreen";
 //   (no step)      the slides explaining SUPPRO and the educational notice
 //   paywall        origin=onboarding: the Premium offer before Create account.
 //                  Purchasing is optional; closing it continues to sign-up.
+//   privacy        "Your privacy, your choice": the optional privacy choices,
+//                  right after Create account (and once for existing accounts
+//                  that haven't made them). Every choice starts off.
 //   profile        name, age, username and an optional photo (signed in)
 //   apple-health   optional Apple Health connection (iOS, new accounts)
 //   notifications  optional reminders (iOS and Android, new accounts)
@@ -32,6 +35,13 @@ function OnboardingNotificationsStep() {
   return <OnboardingNotificationsScreen />;
 }
 
+function OnboardingPrivacyStep() {
+  const OnboardingPrivacyScreen =
+    require("@src/features/onboarding/OnboardingPrivacyScreen").default;
+
+  return <OnboardingPrivacyScreen />;
+}
+
 function OnboardingProfileStep() {
   const OnboardingProfileScreen =
     require("@src/features/onboarding/OnboardingProfileScreen").default;
@@ -46,11 +56,14 @@ export default function OnboardingScreen() {
   const originParam = Array.isArray(params.origin)
     ? params.origin[0]
     : params.origin;
-  const mode = modeParam === "retake" ? "retake" : "first_run";
-  const isStrictFirstRun = mode === "first_run";
+  // The long questionnaire is retired. An old link or saved route to it goes
+  // to the root, where the gate sends the member to wherever they should be.
+  const isRetiredQuestionnaire =
+    modeParam === "retake" || stepParam === "building";
   const locksHardwareBack =
-    isStrictFirstRun &&
-    (stepParam === "profile" ||
+    !isRetiredQuestionnaire &&
+    (stepParam === "privacy" ||
+      stepParam === "profile" ||
       stepParam === "apple-health" ||
       stepParam === "notifications" ||
       (stepParam === "paywall" && originParam === "onboarding"));
@@ -70,9 +83,18 @@ export default function OnboardingScreen() {
 
   const screenOptions = (
     <Stack.Screen
-      options={{ headerShown: false, gestureEnabled: !isStrictFirstRun }}
+      options={{ headerShown: false, gestureEnabled: false }}
     />
   );
+
+  if (isRetiredQuestionnaire) {
+    return (
+      <>
+        {screenOptions}
+        <Redirect href="/" />
+      </>
+    );
+  }
 
   if (
     stepParam === "paywall" &&
@@ -82,6 +104,15 @@ export default function OnboardingScreen() {
       <>
         {screenOptions}
         <OnboardingPaywallStep />
+      </>
+    );
+  }
+
+  if (stepParam === "privacy") {
+    return (
+      <>
+        {screenOptions}
+        <OnboardingPrivacyStep />
       </>
     );
   }
@@ -116,8 +147,7 @@ export default function OnboardingScreen() {
     );
   }
 
-  // "building" is the retake questionnaire's own loading step.
-  if (stepParam && stepParam !== "building") {
+  if (stepParam) {
     return (
       <>
         {screenOptions}

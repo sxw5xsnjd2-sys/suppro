@@ -333,3 +333,74 @@ test("proposed cache and provenance tables are server-only and use the UUID prod
   )
   assert.doesNotMatch(migration, /create policy/i)
 })
+
+// ─── December 2026: catalogue coverage ───────────────────────────────────────
+
+const providersSource = readFileSync(
+  new URL("../../supabase/functions/_shared/federated-product-providers.ts", import.meta.url),
+  "utf8"
+)
+const searchMigration = readFileSync(
+  new URL("../../supabase/migrations/20261217140000_catalogue_product_search.sql", import.meta.url),
+  "utf8"
+)
+
+test("the catalogue comes a page at a time, and later pages ask no other source", async () => {
+  const asked = []
+  const record = (name, value) => async () => {
+    asked.push(name)
+    return value
+  }
+  const offsets = []
+  const providers = allProviders({
+    master: async (_query, offset) => {
+      offsets.push(offset)
+      return { results: [candidate("master", `p-${offset}`)], hasMore: offset === 0 }
+    },
+    dsldCache: record("dsld_cache", { results: [] }),
+    dsldLive: record("dsld", { results: [] }),
+    ean: record("ean_search", { results: [] }),
+    go: record("go_upc", { status: "config_blocked", results: [] }),
+  })
+  const first = await policy.runFederatedProductSearch({ normalizedQuery: "magnesium", requestId: "1", providers })
+  assert.equal(first.nextOffset, 12)
+  assert.equal(asked.length, 4)
+  assert.equal("hasMore" in first.sources.master, false)
+  asked.length = 0
+  const second = await policy.runFederatedProductSearch({
+    normalizedQuery: "magnesium", requestId: "2", providers, offset: first.nextOffset,
+  })
+  assert.deepEqual(asked, [], "a later page never costs a request to an outside source")
+  assert.deepEqual(offsets, [0, 12])
+  assert.equal(second.nextOffset, null)
+  assert.equal(second.results[0].providerStableId, "p-12")
+})
+
+test("a page offset must be a sensible whole number", () => {
+  const ask = (offset) => policy.validateFederatedSearchRequest(JSON.stringify({ query: "zinc", offset }))
+  assert.equal(ask(24).value.offset, 24)
+  assert.equal("offset" in ask(0).value, false)
+  for (const bad of [-1, 1.5, "12", 100000]) assert.equal(ask(bad).body.code, "invalid_offset", String(bad))
+})
+
+test("nothing is left out of search for its status, image, dose or barcode", () => {
+  const body = searchMigration.slice(searchMigration.indexOf("as $$"))
+  const where = body.match(/\bwhere\b[\s\S]*?(?=\),|group by|order by)/gu).join(" ")
+  assert.doesNotMatch(where, /verification_status|image|dose|barcode|ingredient_count|confidence/u)
+  assert.match(searchMigration, /from public, anon, authenticated;/u)
+  assert.match(providersSource, /rpc\("search_catalogue_products"/u)
+  assert.match(providersSource, /brand_name\.ilike/u)
+})
+
+test("with brands known, different catalogue products aren't merged by name, and UPC equals EAN", () => {
+  const master = (id, barcode) => candidate("master", id, { name: "Zinc 25 mg", brand: "Acme", barcode })
+  assert.equal(policy.dedupeFederatedCandidates([master("a", "5000000000017"), master("b", "5000000000024")]).length, 2)
+  assert.equal(policy.dedupeFederatedCandidates([
+    master("a", "5000000000017"),
+    candidate("dsld", "1", { name: "Zinc 25 mg", brand: "Acme", barcode: "5000000000024" }),
+  ]).length, 2)
+  assert.equal(policy.dedupeFederatedCandidates([
+    master("a", "0020000001104"),
+    candidate("dsld", "1", { name: "Zinc label", brand: "Other", barcode: "020000001104" }),
+  ]).length, 1)
+})

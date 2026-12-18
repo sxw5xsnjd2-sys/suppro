@@ -1,5 +1,7 @@
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -22,6 +24,7 @@ function SupplementRow({
   showBorder,
   requireSubscriptionAccess,
 }) {
+  const largeText = useLargeText();
   const scheduleLabel = getSupplementScheduleLabel(supplement);
   const isCustomSupplement = isCustomTrackedSupplement(supplement);
 
@@ -62,11 +65,11 @@ function SupplementRow({
             textStyle={styles.customSupplementPillText}
           />
         ) : null}
-        <Text style={styles.rowName} numberOfLines={1}>
+        <Text style={styles.rowName} numberOfLines={largeText ? undefined : 1}>
           {supplement.name}
         </Text>
         {(meta || scheduleLabel) ? (
-          <Text style={styles.rowMeta} numberOfLines={1}>
+          <Text style={styles.rowMeta} numberOfLines={largeText ? undefined : 1}>
             {[meta, scheduleLabel].filter(Boolean).join(" · ")}
           </Text>
         ) : null}

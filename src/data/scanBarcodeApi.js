@@ -35,17 +35,32 @@ function toScannerFailure(error) {
         ? "You've used your free scans for this month."
         : error?.status === 401
           ? "Please sign in again to continue."
-          : "We couldn't finish checking product databases. Please try again.",
+          : error?.status === 429 && typeof error?.message === "string" && error.message.trim()
+            // The server's own rate-limit wording (for example the
+            // paid-provider budget for new products).
+            ? error.message.trim()
+            : code === "scan_timeout"
+              ? "Checking product databases took too long. Please try again."
+              : "We couldn't finish checking product databases. Please try again.",
     status: error?.status ?? null,
     retryAfterSeconds: error?.retryAfterSeconds ?? null,
     isQuotaLimited: Boolean(error?.isQuotaLimited),
   });
 }
 
-async function callScanBarcode(body) {
+// resolve's lookups finish within 25 s on the server and the charge is made
+// only after that, so the app waits a little longer than the server can take
+// (Android has no read timeout of its own). A retry of the same scan replays
+// the stored result and is never charged twice.
+export const RESOLVE_CLIENT_TIMEOUT_MS = 40000;
+
+async function callScanBarcode(body, { timeoutMs = null } = {}) {
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const data = await invokeAccountFunction(SCAN_BARCODE_FUNCTION, body, {
       fallbackMessage: "We couldn't finish checking product databases.",
+      signal: controller?.signal,
     });
     if (data?.usage) {
       useAccountAccessStore.getState().applyUsage("scan", data.usage);
@@ -53,6 +68,8 @@ async function callScanBarcode(body) {
     return data;
   } catch (error) {
     throw toScannerFailure(error);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -62,6 +79,35 @@ async function callScanBarcode(body) {
 // scans are left, before any lookup work.
 export function beginBarcodeScan({ operationId, barcode, barcodeType }) {
   return callScanBarcode({ action: "begin", operationId, barcode, barcodeType });
+}
+
+// Stage B: the whole scan on the server in one request (admission,
+// catalogue, NIH DSLD, providers, saving, charging and the free recovery for
+// a confirmed miss). Resolves to the server's answer:
+//   { status: "found", source: "catalog", master }       catalogue row
+//   { status: "found", source: "dsld", dsld: { match }, image?, persisted? }
+//   { status: "found", source: "provider", provider, product, persisted? }
+//   { status: "not_found", recovery?, recoveries? }
+// with scan: "succeeded" (counted), "reserved" (free scan held), "unmetered"
+// (Premium), "recovery" or "recovery_limit". Throws on outages, exactly like
+// lookup, so a temporary failure is never treated as "not found". A server
+// that predates "resolve" refuses it as an unknown action: this resolves to
+// { unsupported: true } and the app uses begin/lookup/complete instead.
+export async function resolveBarcodeScan({ operationId, barcode, barcodeType }) {
+  let data;
+  try {
+    data = await callScanBarcode(
+      { action: "resolve", operationId, barcode, barcodeType },
+      { timeoutMs: RESOLVE_CLIENT_TIMEOUT_MS },
+    );
+  } catch (error) {
+    if (error?.status === 400 && error?.code === "invalid_request") {
+      return { unsupported: true };
+    }
+    throw error;
+  }
+  noteScanRecovery(operationId, data?.recovery, data?.recoveries);
+  return data && typeof data === "object" ? data : {};
 }
 
 // External providers, server-side. Resolves to { product, provider,

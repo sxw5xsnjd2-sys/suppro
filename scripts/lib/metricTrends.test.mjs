@@ -1,38 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
+import { createComponentHarness } from "./componentHarness.mjs";
 
-function loadMetricTrendModule() {
-  const source = readFileSync(
-    new URL("../../features/health/metricTrends.js", import.meta.url),
-    "utf8"
-  );
-  const transformed = source
-    .replace(/import\s+\{[\s\S]*?\}\s+from\s+"\.\/metricDefinitions";\n\n/, "")
-    .replace(
-      "export function computeMetricImprovement",
-      "function computeMetricImprovement"
-    );
-  const factory = new Function(
-    "isNumericMetric",
-    "normalizeMetric",
-    `${transformed}\nreturn { computeMetricImprovement };`
-  );
-
-  return factory(
-    (metric) => metric.numeric !== false,
-    (metric) =>
-      metric
-        ? {
-            enabled: metric.enabled !== false,
-            lowerIsBetter: false,
-            ...metric,
-          }
-        : null
-  );
-}
-
-const { computeMetricImprovement } = loadMetricTrendModule();
+const { computeMetricImprovement } = createComponentHarness().load(
+  "features/health/metricTrends.js",
+);
 
 function entry(type, date, value) {
   return { id: `${type}:${date}:${value}`, type, date, value };

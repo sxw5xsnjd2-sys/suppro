@@ -458,7 +458,7 @@ test("re-applying the same plan does not duplicate or reschedule reminders", asy
 
   assert.equal(notifications.scheduled.size, 3);
   assert.equal(notifications.scheduleCalls, 3);
-  assert.deepEqual(second, { cancelled: 0, scheduled: 0 });
+  assert.deepEqual(second, { cancelled: 0, scheduled: 0, queuedCount: reminders.length });
   const request = notifications.scheduled.get(reminders[0].identifier);
   assert.equal(request.trigger.type, "date");
   assert.equal(request.trigger.channelId, "supplement-reminders-v2");
@@ -860,4 +860,138 @@ test("Android keeps reminders silenced if the user switched the old channel off"
     notifications.channels.get("supplement-reminders-v2").importance,
     2
   );
+});
+
+/* ----------------------------------------
+   The switch (check 19: "needs two presses")
+----------------------------------------- */
+// iOS's side of React Native's Switch: after a tap it keeps the new position
+// only if the app's value agrees on the next render; otherwise it is told to
+// go back, and a tap that lands on the value the app already has is ignored.
+// (react-native Switch.js and RCTSwitchComponentView.)
+function createNativeSwitch(renderValue, onValueChange) {
+  let shown = renderValue();
+  return {
+    get shown() {
+      return shown;
+    },
+    async tap() {
+      shown = !shown;
+      if (renderValue() !== shown) onValueChange(shown);
+      if (renderValue() !== shown) shown = renderValue();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  };
+}
+
+test("one tap turns reminders off or on, and the switch always shows the saved value", async () => {
+  const harness = createHarness({ stores: { a: { supplements: [supplement()] } } });
+  await harness.controller.refreshPermission();
+  await harness.signIn("a");
+  const { controller, notifications, storage } = harness;
+  const key = getReminderPreferenceStorageKey("a");
+  const toggle = createNativeSwitch(
+    () => controller.getState().enabled,
+    (value) => controller.setEnabled(value),
+  );
+
+  for (const expected of [false, true, false, true]) {
+    await toggle.tap();
+    await settle(controller);
+    assert.equal(toggle.shown, expected);
+    assert.equal(controller.getState().enabled, expected);
+    assert.equal(storage.values.get(key), String(expected));
+    assert.equal(notifications.scheduled.size > 0, expected);
+  }
+});
+
+test("quick taps end on the last one, on screen, in storage and in the queue", async () => {
+  const harness = createHarness({ stores: { a: { supplements: [supplement()] } } });
+  await harness.controller.refreshPermission();
+  await harness.signIn("a");
+  const writes = [];
+  const save = harness.storage.setItem;
+  harness.storage.setItem = async (key, value) => {
+    // Earlier saves take longer, which would win if they ran side by side.
+    const delay = 8 - writes.length * 3;
+    writes.push(value);
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    await save(key, value);
+  };
+  await Promise.all([false, true, false].map((value) => harness.controller.setEnabled(value)));
+  await settle(harness.controller);
+  assert.equal(harness.controller.getState().enabled, false);
+  assert.equal(harness.storage.values.get(getReminderPreferenceStorageKey("a")), "false");
+  assert.equal(harness.notifications.scheduled.size, 0);
+});
+
+test("a change that couldn't be saved is put back, and reminders stay as they were", async () => {
+  const harness = createHarness({ stores: { a: { supplements: [supplement()] } } });
+  await harness.controller.refreshPermission();
+  await harness.signIn("a");
+  const queued = harness.notifications.scheduled.size;
+  harness.storage.setItem = async () => {
+    throw new Error("disk full");
+  };
+  assert.deepEqual(await harness.controller.setEnabled(false), { saved: false });
+  await settle(harness.controller);
+  assert.equal(harness.controller.getState().enabled, true);
+  assert.equal(harness.notifications.scheduled.size, queued);
+});
+
+test("the queue is confirmed with the phone, and one refused reminder doesn't stop the rest", async () => {
+  const notifications = createFakeNotifications();
+  const schedule = notifications.scheduleNotificationAsync;
+  let refusals = 0;
+  notifications.scheduleNotificationAsync = async (request) => {
+    if (request.content.data.dateKey === "2026-10-21" && refusals < 1) {
+      refusals += 1;
+      throw new Error("refused once");
+    }
+    // Accepted but silently dropped, as iOS can do.
+    if (request.content.data.dateKey === "2026-10-22") return request.identifier;
+    return schedule(request);
+  };
+  const harness = createHarness({ notifications, stores: { a: { supplements: [supplement()] } } });
+  await harness.controller.refreshPermission();
+  await harness.signIn("a");
+  const { coverage } = harness.controller.getState();
+  const days = Array.from(notifications.scheduled.values()).map((request) => request.content.data.dateKey);
+  assert.ok(days.includes("2026-10-20"));
+  assert.ok(days.includes("2026-10-21"), "retried after a refusal");
+  assert.equal(coverage.queuedCount, coverage.count - 1, "only what the phone confirmed is counted");
+  assert.equal(coverage.nextAt, localDate("2026-10-20", 8).getTime());
+});
+
+test("editing a time or deleting a supplement leaves no stale or duplicate reminder", async () => {
+  const harness = createHarness({ stores: { a: { supplements: [supplement()] } } });
+  await harness.controller.refreshPermission();
+  await harness.signIn("a");
+  harness.snapshot.supplements = [supplement({ time: "19:20", timeMinutes: 1160 })];
+  await settle(harness.controller);
+  const times = Array.from(harness.notifications.scheduled.values()).map((request) => {
+    const date = new Date(request.trigger.date);
+    return `${request.content.data.dateKey} ${date.getHours()}:${date.getMinutes()}`;
+  });
+  assert.ok(times.every((time) => time.endsWith(" 19:20")));
+  assert.equal(new Set(times).size, times.length);
+  harness.snapshot.supplements = [];
+  await settle(harness.controller);
+  assert.equal(harness.notifications.scheduled.size, 0);
+});
+
+test("moving to another time zone re-anchors reminders to local time", async () => {
+  const supplements = [supplement()];
+  const at = (zone, instant) => {
+    process.env.TZ = zone;
+    return buildReminderPlan({ supplements, takenTimesByDate: {}, now: new Date(instant) }).reminders[0].fireAt;
+  };
+  try {
+    const london = at("Europe/London", "2026-12-17T01:00:00Z");
+    const tokyo = at("Asia/Tokyo", "2026-12-17T01:00:00Z");
+    assert.equal(new Date(london).toISOString(), "2026-12-17T08:00:00.000Z");
+    assert.equal(new Date(tokyo).toISOString(), "2026-12-17T23:00:00.000Z");
+  } finally {
+    process.env.TZ = "Europe/London";
+  }
 });

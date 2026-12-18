@@ -5,7 +5,9 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { Image } from "expo-image";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -50,6 +52,7 @@ import {
   recordPersistedProductImageStates,
 } from "@src/lib/productImages";
 import { fetchPremiumContent } from "@src/data/premiumContentApi";
+import { pluralise } from "@src/lib/pluralise";
 
 function normalizeParam(value) {
   if (Array.isArray(value)) return value[0] ?? "";
@@ -80,7 +83,8 @@ function getProductRankingFailureCopy(reason) {
   }
   return {
     title: "Ranking unavailable",
-    description: "Could not load product rankings for this benefit.",
+    description:
+      "We couldn't load the product rankings for this benefit. Please try again.",
   };
 }
 
@@ -88,6 +92,7 @@ const ProductRankingCard = React.memo(function ProductRankingCard({
   item,
   requireSubscriptionAccess,
 }) {
+  const largeText = useLargeText();
   const [failedImageUrls, setFailedImageUrls] = useState([]);
   const scoreText = formatProductBenefitScoreText(item.productBenefitScore);
   const benefitScoreText = [scoreText, item.benefitLabel]
@@ -116,7 +121,7 @@ const ProductRankingCard = React.memo(function ProductRankingCard({
       style={styles.rankCard}
       pressedStyle={styles.rankCardPressed}
     >
-      <View style={styles.productHeadingRow}>
+      <View style={[styles.productHeadingRow, largeText && styles.productHeadingRowStacked]}>
         <View
           accessible={!productImageUrl}
           accessibilityLabel={
@@ -154,7 +159,7 @@ const ProductRankingCard = React.memo(function ProductRankingCard({
           )}
         </View>
 
-        <View style={styles.productCopy}>
+        <View style={[styles.productCopy, largeText && styles.rankCopyStacked]}>
           <Text style={styles.rankName}>{item.productName}</Text>
           {item.productBrand ? (
             <Text style={styles.productBrand}>{item.productBrand}</Text>
@@ -180,6 +185,7 @@ export default function BenefitRankingScreen() {
     openSubscriptionPaywall,
     requireSubscriptionAccess,
   } = useSubscriptionAccess();
+  const largeText = useLargeText();
   const params = useLocalSearchParams();
   const benefitLabel = normalizeParam(params.label).trim();
   const rankingEntity = resolveBenefitRankingEntityType(
@@ -205,6 +211,7 @@ export default function BenefitRankingScreen() {
     () => !(isProductRanking && initialProductRankingCache),
   );
   const [errorMessage, setErrorMessage] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [productBackendIssue, setProductBackendIssue] = useState(null);
   const rankedProductIdsKey = useMemo(
     () => rankedProducts.map((item) => item.productId).join("|"),
@@ -355,7 +362,9 @@ export default function BenefitRankingScreen() {
       if (error) {
         console.error("Failed to load benefit rankings", error);
         setRankedSupplements([]);
-        setErrorMessage("Could not load rankings for this benefit.");
+        setErrorMessage(
+          "We couldn't load the rankings for this benefit. Check your connection and try again.",
+        );
         setLoading(false);
         return;
       }
@@ -369,7 +378,7 @@ export default function BenefitRankingScreen() {
     return () => {
       active = false;
     };
-  }, [benefitLabel, hasActiveAccess, isProductRanking]);
+  }, [attempt, benefitLabel, hasActiveAccess, isProductRanking]);
 
   useEffect(() => {
     if (!isProductRanking) return;
@@ -449,7 +458,7 @@ export default function BenefitRankingScreen() {
     return () => {
       active = false;
     };
-  }, [benefitLabel, hasActiveAccess, isProductRanking]);
+  }, [attempt, benefitLabel, hasActiveAccess, isProductRanking]);
 
   const loadMoreProducts = async () => {
     if (!isProductRanking || !productHasMore || !productCursor || loadingMore) {
@@ -521,7 +530,7 @@ export default function BenefitRankingScreen() {
           titleAccessory={
             isProductRanking ? null : (
               <StatusPill
-                label={`${rankedItems.length} supplements`}
+                label={pluralise(rankedItems.length, "supplement")}
                 tone="neutral"
                 style={styles.headerCount}
               />
@@ -552,6 +561,8 @@ export default function BenefitRankingScreen() {
         <EmptyStateCard
           title={productBackendIssue?.title ?? "Ranking unavailable"}
           description={errorMessage}
+          actionLabel={benefitLabel ? "Try again" : undefined}
+          onActionPress={() => setAttempt((count) => count + 1)}
         />
       ) : null}
 
@@ -588,8 +599,8 @@ export default function BenefitRankingScreen() {
                 pressedStyle={styles.rankCardPressed}
               >
                 <View style={styles.rankRow}>
-                  <View style={styles.rankLeft}>
-                    <View style={styles.rankNumberWrap}>
+                  <View style={[styles.rankLeft, largeText && styles.rankLeftStacked]}>
+                    <View style={[styles.rankNumberWrap, largeText && styles.rankNumberWrapStacked]}>
                       <Text style={styles.rankNumber}>
                         {item.rank ? `#${item.rank}` : "—"}
                       </Text>
@@ -604,7 +615,7 @@ export default function BenefitRankingScreen() {
                       containerSize={44}
                     />
 
-                    <View style={styles.rankCopy}>
+                    <View style={[styles.rankCopy, largeText && styles.rankCopyStacked]}>
                       <Text style={styles.rankName}>{item.name}</Text>
                       <Text style={styles.rankMeta}>
                         {item.rank
@@ -704,6 +715,26 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     minWidth: 0,
+  },
+  // Large text: the rank and icon share a line and the words get the full
+  // width below.
+  rankLeftStacked: {
+    flexWrap: "wrap",
+    rowGap: spacing.sm,
+  },
+  rankNumberWrapStacked: {
+    width: "auto",
+  },
+  rankCopyStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    width: "100%",
+    marginLeft: 0,
+  },
+  productHeadingRowStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
   },
   rankNumberWrap: {
     width: 42,

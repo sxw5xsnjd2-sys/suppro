@@ -1,5 +1,6 @@
 import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { LinearGradient } from "expo-linear-gradient";
 import { appTheme, shadows, typography } from "@/theme";
 import { PrimaryCard } from "./PrimaryCard";

@@ -7,9 +7,10 @@ import {
   Pressable,
   StyleSheet,
   Switch,
-  Text,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -96,13 +97,24 @@ function LinkRow({ label, detail, icon, onPress, showBorder }) {
 }
 
 function VisibilityRow({ label, detail, icon, value, onValueChange, disabled, showBorder }) {
+  const largeText = useLargeText();
+  const copy = (
+    <View style={largeText ? styles.rowCopyStacked : styles.rowCopy}>
+      <Text style={styles.rowLabel}>{label}</Text>
+      <Text style={styles.rowDetail}>{detail}</Text>
+    </View>
+  );
+
   return (
-    <View style={[styles.row, showBorder && styles.rowBorder]}>
+    <View
+      style={[
+        styles.row,
+        largeText && styles.rowStacked,
+        showBorder && styles.rowBorder,
+      ]}
+    >
       <RowIcon name={icon} />
-      <View style={styles.rowCopy}>
-        <Text style={styles.rowLabel}>{label}</Text>
-        <Text style={styles.rowDetail}>{detail}</Text>
-      </View>
+      {largeText ? null : copy}
       <Switch
         accessibilityLabel={label}
         value={value}
@@ -112,11 +124,13 @@ function VisibilityRow({ label, detail, icon, value, onValueChange, disabled, sh
         thumbColor="#FFFFFF"
         ios_backgroundColor={SWITCH_TRACK_COLORS.false}
       />
+      {largeText ? copy : null}
     </View>
   );
 }
 
 export default function ProfilePrivacyScreen() {
+  const largeText = useLargeText();
   const { accountId, profile, profileStatus } = usePublicStackState();
   const photoUrl = useOwnProfilePhotoUrl(profile?.username ? accountId : null);
   const [username, setUsername] = useState(profile?.username ?? "");
@@ -339,7 +353,12 @@ export default function ProfilePrivacyScreen() {
 
         <View style={styles.identity}>
           <ProfileAvatar username={normalizedUsername} imageUrl={photoUrl} size={88} />
-          <Text style={styles.identityName} numberOfLines={1}>
+          <Text
+            style={styles.identityName}
+            numberOfLines={largeText && !handle ? undefined : 1}
+            adjustsFontSizeToFit={largeText && Boolean(handle)}
+            minimumFontScale={0.5}
+          >
             {handle || "Choose your username"}
           </Text>
           <Text style={styles.identityDetail}>
@@ -614,6 +633,18 @@ const styles = StyleSheet.create({
   rowCopy: {
     flex: 1,
     minWidth: 0,
+    gap: 2,
+  },
+  // Large text: the icon and switch share a line and the words get the full
+  // width below.
+  rowStacked: {
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    rowGap: spacing.sm,
+    paddingVertical: spacing.md,
+  },
+  rowCopyStacked: {
+    width: "100%",
     gap: 2,
   },
   rowLabel: {

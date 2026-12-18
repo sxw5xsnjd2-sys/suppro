@@ -7,11 +7,11 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text, TextInput } from "@/components/common/ui/AppText";
 import * as AppleAuthentication from "expo-apple-authentication";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
@@ -119,6 +119,7 @@ export default function LoginScreen() {
   const insets = useSafeAreaInsets();
   const { syncIdentityForCurrentSession } = useRevenueCat();
   const { height } = useWindowDimensions();
+  const largeText = useLargeText();
   const [mode, setMode] = useState(() => modeFromParam(params.mode));
   const [questionnaireAnswers, setQuestionnaireAnswers] = useState(null);
   const [emailFormVisible, setEmailFormVisible] = useState(false);
@@ -581,11 +582,12 @@ export default function LoginScreen() {
           </View>
 
           <View style={styles.body}>
-            <View style={styles.segmentedControl}>
+            <View style={[styles.segmentedControl, largeText && styles.segmentedControlLarge]}>
               <Animated.View
                 pointerEvents="none"
                 style={[
                   styles.activeTabPill,
+                  largeText && styles.activeTabPillLarge,
                   { transform: [{ translateX: tabAnimation }] },
                 ]}
               >
@@ -602,10 +604,12 @@ export default function LoginScreen() {
                 onPress={() => selectMode("create")}
                 style={({ pressed }) => [
                   styles.tabButton,
+                  largeText && styles.tabButtonLarge,
                   pressed && styles.pressed,
                 ]}
               >
                 <Text
+                  maxFontSizeMultiplier={1.8}
                   style={[
                     styles.tabText,
                     isCreateMode
@@ -620,9 +624,10 @@ export default function LoginScreen() {
                 accessibilityRole="tab"
                 accessibilityState={{ selected: !isCreateMode }}
                 onPress={() => selectMode("login")}
-                style={styles.tabButton}
+                style={[styles.tabButton, largeText && styles.tabButtonLarge]}
               >
                 <Text
+                  maxFontSizeMultiplier={1.8}
                   style={[
                     styles.tabText,
                     !isCreateMode
@@ -930,6 +935,21 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     zIndex: 1,
   },
+  // Large text: the same two tabs, as tall as their labels need.
+  segmentedControlLarge: {
+    height: "auto",
+    borderRadius: 34,
+  },
+  activeTabPillLarge: {
+    height: "auto",
+    bottom: TAB_PADDING,
+    borderRadius: 29,
+  },
+  tabButtonLarge: {
+    height: "auto",
+    minHeight: TAB_BUTTON_HEIGHT,
+    paddingVertical: 6,
+  },
   tabText: {
     fontSize: 15.5,
     lineHeight: 17,
@@ -981,6 +1001,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 10,
     paddingHorizontal: 18,
+    paddingVertical: 8,
   },
   actionButtonDark: {
     backgroundColor: TOKENS.apple,

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
+import { PanResponder, Pressable, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import Svg, { Circle, Line, Path } from "react-native-svg";
 import { appTheme, typography } from "@/theme";
 import { normalizeNumericValue } from "@/features/health/metricDefinitions";

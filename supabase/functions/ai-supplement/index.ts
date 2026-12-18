@@ -25,11 +25,13 @@ import {
   internalErrorResponseBody,
   logInternalError,
 } from "../_shared/safe-error-response.js";
+import { aiPermissionResponse, aiServiceStats, AiPermissionError, AI_PRIVACY_VERSION, requireAiPermission } from "../_shared/ai-privacy.js";
+import { createAiUsageLedger } from "../_shared/ai-usage-ledger.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
+    "authorization, x-client-info, apikey, content-type, x-suppro-ai-privacy",
 };
 
 const summaryResponseSchema = {
@@ -192,14 +194,6 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const validatedRequest = validateAiSupplementRequest(await req.text());
-    if (!validatedRequest.ok) {
-      return jsonResponse(validatedRequest.body, validatedRequest.status);
-    }
-
-    const { body, mode } = validatedRequest.value;
-    const stats = body.stats;
-
     if (!adminSupabase) {
       logInternalError(console, "[ai-supplement] missing service configuration");
       return jsonResponse(
@@ -218,6 +212,20 @@ Deno.serve(async (req) => {
     }
 
     const authenticatedUserId = authenticatedUser.user.id;
+    const privacyVersion = Number(req.headers.get("x-suppro-ai-privacy"));
+    if (privacyVersion !== AI_PRIVACY_VERSION) {
+      throw new AiPermissionError("ai_privacy_update_required", 403);
+    }
+    const validatedRequest = validateAiSupplementRequest(await req.text());
+    if (!validatedRequest.ok) {
+      return jsonResponse(validatedRequest.body, validatedRequest.status);
+    }
+
+    const { body, mode } = validatedRequest.value;
+    const stats = aiServiceStats(body.stats, mode);
+
+
+    await requireAiPermission(adminSupabase, authenticatedUserId, mode, privacyVersion);
     // Loaded alongside the entitlement check, so chat doesn't wait for it.
     const evidenceCatalogPromise = mode === "chat" ? loadEvidenceCatalog() : null;
     const entitlementAccess = await assertActiveRevenueCatEntitlement({
@@ -232,6 +240,10 @@ Deno.serve(async (req) => {
         code: "access_temporarily_unavailable",
       }, 503);
     }
+
+    // Usage ledger (Phase 1): token counts and cost only, never the
+    // question, the data sent or the answer. Only Premium members reach here.
+    const aiUsage = createAiUsageLedger({ adminSupabase, memberId: authenticatedUserId });
 
     if (mode === "chat") {
       const question = sanitizeQuestion(body?.question);
@@ -323,7 +335,8 @@ Security:
         question,
       });
 
-      const openAiResponse = await fetch(
+      await requireAiPermission(adminSupabase, authenticatedUserId, mode, privacyVersion);
+      const openAiResponse = await aiUsage.fetch(
         "https://api.openai.com/v1/chat/completions",
         {
           method: "POST",
@@ -339,6 +352,7 @@ Security:
             messages: chatMessages,
           }),
         },
+        { feature: "ai_chat", requestedModel: openAiModel },
       );
 
       if (!openAiResponse.ok) {
@@ -399,7 +413,7 @@ Security:
     const summarySystemPrompt = `
 You are generating an AI summary for a supplements stats dashboard.
 Requirements:
-- Explain adherence, evidence-backing quality, and how tracked metrics have changed over time.
+- Explain supplement adherence and evidence-backing quality.
 - Keep the summary concise (3-5 sentences), practical, and non-alarmist.
 - Do not diagnose or advise changes to prescribed treatment.
 - Recommendations must be generic and must NOT mention specific supplement names.
@@ -407,7 +421,8 @@ Requirements:
 - Use only the provided JSON data. If data is sparse, say so plainly.
 `.trim();
 
-    const openAiResponse = await fetch(
+    await requireAiPermission(adminSupabase, authenticatedUserId, mode, privacyVersion);
+    const openAiResponse = await aiUsage.fetch(
       "https://api.openai.com/v1/chat/completions",
       {
         method: "POST",
@@ -427,6 +442,7 @@ Requirements:
           }),
         }),
       },
+      { feature: "home_summary", requestedModel: openAiModel },
     );
 
     if (!openAiResponse.ok) {
@@ -478,6 +494,7 @@ Requirements:
       }),
     );
   } catch (error) {
+    if (error instanceof AiPermissionError) return jsonResponse(aiPermissionResponse(error), error.status);
     const requestId = logInternalError(console, "[ai-supplement] request failed");
     return jsonResponse(internalErrorResponseBody({ requestId }), 500);
   }

@@ -1,0 +1,23 @@
+{
+  "_readme": "TEMPLATE ONLY: replace every value from a genuine label before adding. The barcode below is deliberately invalid so this file can never be added by mistake.",
+  "barcode": "0000000000001",
+  "category": "pharmacy_mainstream",
+  "verificationStatus": "verified",
+  "expected": {
+    "brand": "Brand exactly as printed on the pack",
+    "productName": "Product name as printed",
+    "variant": "Pack size or strength, e.g. 90 tablets",
+    "actives": [
+      { "name": "Vitamin D3", "aliases": ["Cholecalciferol", "Vitamin D"], "amount": 25, "unit": "mcg" },
+      { "name": "Ingredient without a printed amount" }
+    ],
+    "serving": { "description": "1 tablet", "servingsPerPack": 90 }
+  },
+  "source": {
+    "type": "physical_label",
+    "reference": "Where someone else can check it: photo file name in the team drive, or the manufacturer's product page URL",
+    "verifiedOn": "2026-12-14",
+    "verifiedBy": "Initials of the person who checked the label"
+  },
+  "notes": "Optional"
+}

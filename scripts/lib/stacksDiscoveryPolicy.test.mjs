@@ -58,7 +58,9 @@ const discovery = loadModule(
     "getDiscoveryErrorKind",
     "getDiscoveryQueryState",
     "getPublicProfileHref",
+    "getPublicProfileShareUrl",
     "getStackItemDetailsRoute",
+    "getStackShareContent",
     "normalizeDiscoveryQuery",
     "REPORT_REASONS",
   ]
@@ -230,4 +232,30 @@ test("support contact and blocked users are reachable from Profile & Privacy", (
   const community = source("app/me/community.jsx");
   assert.match(community, /mailto:\$\{SUPPORT_EMAIL\}/u);
   assert.match(source("features/stacks/stackPolicy.js"), /SUPPORT_EMAIL = "hello@suppro\.co\.uk"/u);
+});
+
+test("sharing a Stack shares a link and nothing else", () => {
+  const link = discovery.getPublicProfileShareUrl(PUBLIC_ID);
+  assert.equal(link, `suppro://people/${PUBLIC_ID}`);
+  assert.deepEqual(discovery.getStackShareContent(link, "ios"), { url: link });
+  assert.deepEqual(discovery.getStackShareContent(link, "android"), { message: link });
+  const share = source("app/me/stack.jsx");
+  assert.match(share, /Share\.share\(getStackShareContent\(shareUrl, Platform\.OS\)\)/u);
+});
+
+test("web links are used only once a valid https website is configured", () => {
+  const link = (origin) => discovery.getPublicProfileShareUrl(PUBLIC_ID, { origin });
+  assert.equal(link("https://www.suppro.co.uk/"), `https://www.suppro.co.uk/people/${PUBLIC_ID}`);
+  for (const origin of ["", undefined, "http://www.suppro.co.uk", "https://localhost", "https://a.example/path", "javascript:alert(1)"]) {
+    assert.equal(link(origin), `suppro://people/${PUBLIC_ID}`, String(origin));
+  }
+  for (const id of ["", null, "../me", "phoneatest123"]) {
+    assert.equal(discovery.getPublicProfileShareUrl(id), "");
+  }
+});
+
+test("a shared Stack opened while signed out is kept and reopened after signing in", () => {
+  const layout = source("app/_layout.jsx");
+  assert.match(layout, /if \(sharedProfileId\) pendingSharedProfileRef\.current = sharedProfileId;/u);
+  assert.match(layout, /pendingSharedProfileRef\.current = null;\s+router\.push\(getPublicProfileHref\(publicId\)\);/u);
 });

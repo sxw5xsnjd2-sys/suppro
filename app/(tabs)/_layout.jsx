@@ -1,5 +1,6 @@
 import React from "react";
-import { View, Pressable, StyleSheet, Text } from "react-native";
+import { View, Pressable, StyleSheet } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { LinearGradient } from "expo-linear-gradient";
 import { Tabs, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -20,6 +21,10 @@ import {
 import HomeIcon from "@/assets/icons/tab/home.svg";
 import SupplementsIcon from "@/assets/icons/tab/supplements.svg";
 import AccountIcon from "@/assets/icons/profile/account.svg";
+
+// The tab bar keeps its height at every text size, like the system's own:
+// labels grow a little, and pressing and holding a tab shows it enlarged.
+const LARGEST_TAB_LABEL_SCALE = 1.3;
 
 function TabIcon({ routeName, color }) {
   const iconProps = {
@@ -61,6 +66,8 @@ function TabItem({
       accessibilityRole="tab"
       accessibilityState={{ selected: focused }}
       accessibilityLabel={label}
+      accessibilityShowsLargeContentViewer
+      accessibilityLargeContentTitle={label}
       onPress={() => {
         if (!focused) startTapTiming(`tab:${route.name}`);
         const event = navigation.emit({
@@ -96,7 +103,8 @@ function TabItem({
         <TabIcon routeName={route.name} color={tintColor} />
         <Text
           adjustsFontSizeToFit
-          minimumFontScale={0.78}
+          minimumFontScale={0.7}
+          maxFontSizeMultiplier={LARGEST_TAB_LABEL_SCALE}
           numberOfLines={1}
           style={[
             styles.tabLabel,
@@ -173,6 +181,8 @@ function CustomTabBar({ state, descriptors, navigation, insets }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Scan product"
+          accessibilityShowsLargeContentViewer
+          accessibilityLargeContentTitle="Scan product"
           onPress={() => {
             if (!requireSubscriptionAccess("scanner")) {
               return;

@@ -1,4 +1,17 @@
-import { PRODUCT_SCORE_CALCULATION_VERSION } from "./product-ranking-worker.js";
+import {
+  createSupabaseProductScoreRepository,
+  PRODUCT_SCORE_CALCULATION_VERSION,
+  runProductScoreRefresh,
+} from "./product-ranking-worker.js";
+
+declare const EdgeRuntime:
+  | { waitUntil?: (promise: Promise<unknown>) => void }
+  | undefined;
+
+// A save that lands while its product is being scored is picked up by another
+// round. Past this many, the nightly job finishes the work.
+const MAX_SCORE_ROUNDS = 3;
+const SCORE_READ_TIMEOUT_MS = 10_000;
 
 function trimString(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -74,4 +87,86 @@ export async function enqueueProductScoreRefreshForSupplement({
   throw new Error(
     `[enqueue_product_score_refresh_for_supplement] ${error.message}`,
   );
+}
+
+// Scores one product that has just been saved, through the same queue, scoring
+// and commit as the nightly refresh-product-scores job. Never throws: whatever
+// isn't finished here stays queued for that job.
+//
+//   "scored"  the stored score (or "can't be scored") is up to date
+//   "queued"  left for another worker or the nightly job
+export async function refreshProductScore({
+  adminSupabase,
+  productId,
+  reason,
+  calculationVersion = PRODUCT_SCORE_CALCULATION_VERSION,
+}: {
+  adminSupabase: any;
+  productId: string;
+  reason: string;
+  calculationVersion?: string;
+}): Promise<"scored" | "queued"> {
+  try {
+    const canonicalProductId = trimString(productId);
+    // The save queued the product already; this marks it as changed now, so a
+    // worker that is part-way through it knows to go again.
+    const queued = await enqueueProductScoreRefresh({
+      adminSupabase,
+      productId: canonicalProductId,
+      reason,
+      calculationVersion,
+    });
+    if (!queued) return "queued";
+
+    const repository = createSupabaseProductScoreRepository(adminSupabase);
+    const oneProduct = {
+      ...repository,
+      async claim({ workerId }: { workerId: string }) {
+        const { data, error } = await adminSupabase.rpc(
+          "claim_product_score_refresh",
+          {
+            p_product_id: canonicalProductId,
+            p_worker_id: workerId,
+            p_calculation_version: calculationVersion,
+          },
+        );
+        if (error) {
+          throw new Error(`[claim_product_score_refresh] ${error.message}`);
+        }
+        return data ?? [];
+      },
+      load: (productIds: string[]) =>
+        repository.load(productIds, {
+          signal: AbortSignal.timeout(SCORE_READ_TIMEOUT_MS),
+        }),
+    };
+
+    let outcome: "scored" | "queued" = "queued";
+    for (let round = 0; round < MAX_SCORE_ROUNDS; round += 1) {
+      const result = await runProductScoreRefresh({
+        repository: oneProduct,
+        limit: 1,
+        workerId: `on-save:${crypto.randomUUID()}`,
+        calculationVersion,
+      });
+      if (result.requested === 0) return outcome;
+      if (result.failed > 0) return "queued";
+      outcome = "scored";
+    }
+    return outcome;
+  } catch {
+    console.warn("[product-score-refresh] left for the nightly job");
+    return "queued";
+  }
+}
+
+// The same, after the response: the caller never waits for it.
+export function refreshProductScoreInBackground(
+  request: Parameters<typeof refreshProductScore>[0],
+  onFinished?: (outcome: "scored" | "queued") => void,
+) {
+  const work = refreshProductScore(request)
+    .then((outcome) => onFinished?.(outcome))
+    .catch(() => {});
+  if (typeof EdgeRuntime !== "undefined") EdgeRuntime?.waitUntil?.(work);
 }

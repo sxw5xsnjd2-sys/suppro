@@ -298,7 +298,7 @@ test("Edge outage preserves local master, active ingredient, and custom results"
   assert.equal(result.state, "offline_partial");
   assert.deepEqual(
     result.sections.map((section) => section.key),
-    ["products", "active-ingredients", "custom-supplements"],
+    ["active-ingredients", "products", "custom-supplements"],
   );
 });
 
@@ -309,7 +309,7 @@ test("client search code contains no public or raw provider credential access", 
   );
   assert.doesNotMatch(facade, /EXPO_PUBLIC_(?:EAN_SEARCH_TOKEN|GO_UPC_API_KEY)/);
   assert.doesNotMatch(facade, /EAN_SEARCH_TOKEN|GO_UPC_API_KEY/);
-  assert.match(facade, /body: \{ query: normalizedQuery, requestId \},\s+signal,/u);
+  assert.match(facade, /body: offset\s+\? \{ query: normalizedQuery, requestId, offset \}\s+: \{ query: normalizedQuery, requestId \},\s+signal,/u);
 });
 
 test("incomplete detail handoff uses a transient session and null evidence", () => {
@@ -472,4 +472,69 @@ test("opening a Search result doesn't wait for search history", () => {
       handler.indexOf("recordSearchSelectionHistory(")
   );
   assert.match(handler, /\.then\(refreshRecentSearches\)\s*\.catch\(/u);
+});
+
+// ─── December 2026: ingredients first, and products that were being missed ────
+
+test("ingredients come before products, each in its own section, best match first", () => {
+  const sections = policy.buildMobileSearchSections({
+    products: [product()],
+    activeIngredients: [{ id: "m", name: "Magnesium" }],
+    customSupplements: [{ id: "c", name: "Mine" }],
+  });
+  assert.deepEqual(sections.map(({ key, title }) => [key, title]), [
+    ["active-ingredients", "Active ingredients"],
+    ["products", "Products"],
+    ["custom-supplements", "Custom supplements"],
+  ]);
+  // No empty heading when only one kind matches.
+  assert.deepEqual(
+    policy.buildMobileSearchSections({ products: [product()] }).map(({ key }) => key),
+    ["products"],
+  );
+
+  const item = (name, matchedAlias) => ({ id: name, name, evidenceScore: 70, matchedAlias });
+  const ranked = policy.mergeCanonicalActiveIngredientResults(
+    [item("Colostrum (Iron)"), item("Iron bisglycinate"), item("Environ extract"), item("Iron")],
+    [item("Ferritin", "Iron store")],
+    "iron",
+  );
+  assert.deepEqual(ranked.map(({ name }) => name), [
+    "Iron", "Ferritin", "Iron bisglycinate", "Colostrum (Iron)", "Environ extract",
+  ]);
+  assert.equal(ranked[0].evidenceScore, 70, "evidence scores are untouched");
+});
+
+test("words match in any order and can't act as wildcards", () => {
+  assert.deepEqual(policy.getSearchWords("  Max  Alderine max "), ["max", "alderine"]);
+  assert.deepEqual(policy.getSearchWords('100% (pure), "zinc"_*'), ["100", "pure", "zinc"]);
+  assert.deepEqual(policy.getSearchWords("%_"), []);
+  assert.deepEqual(policy.getSearchWords("CoQ-10"), ["coq-10"]);
+});
+
+test("the next page adds products without moving or repeating anything", () => {
+  const one = product({ id: "product:1", canonicalProductId: "1", name: "One", brand: null, sources: [{ provider: "master", stableId: "1" }] });
+  const two = product({ id: "product:2", canonicalProductId: "2", name: "Two", brand: null, sources: [{ provider: "master", stableId: "2" }] });
+  const shown = {
+    state: "success",
+    nextOffset: 12,
+    sections: policy.buildMobileSearchSections({ products: [one], activeIngredients: [{ id: "m", name: "M" }] }),
+  };
+  const next = policy.appendMobileProductPage(shown, [one, two], null);
+  assert.deepEqual(next.sections.map(({ key }) => key), ["active-ingredients", "products"]);
+  assert.deepEqual(next.sections[1].data.map(({ name }) => name), ["One", "Two"]);
+  assert.equal(next.nextOffset, null);
+});
+
+test("two catalogue products with one brand and name stay two, and a UPC equals its EAN", () => {
+  const sized = (id, barcode) => product({
+    id: `product:${id}`, canonicalProductId: id, barcode, sources: [{ provider: "master", stableId: id }],
+  });
+  assert.equal(policy.dedupeMobileProductResults([sized("a", "5000000000017"), sized("b", "5000000000024")]).length, 2);
+  const merged = policy.dedupeMobileProductResults([
+    sized("a", "0020000001104"),
+    product({ name: "Other wording", brand: null, barcode: "020000001104", sources: [{ provider: "dsld", stableId: "9" }] }),
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].canonicalProductId, "a");
 });

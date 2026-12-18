@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Alert, Linking, StyleSheet, Switch, Text, View } from "react-native";
+import { Alert, Linking, StyleSheet, Switch, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { AppButton } from "@/components/common/ui";
 import {
@@ -37,6 +39,7 @@ async function openPhoneSettings() {
 }
 
 export function SupplementReminderSettings() {
+  const largeText = useLargeText();
   const reminderState = useSupplementReminderState();
   const [isUpdating, setIsUpdating] = useState(false);
 
@@ -52,18 +55,30 @@ export function SupplementReminderSettings() {
   const isReady =
     Boolean(reminderState.accountId) && reminderState.preferenceLoaded;
 
-  const runUpdate = async (task) => {
+  const allowNotifications = async () => {
     setIsUpdating(true);
     try {
-      await task();
+      await requestSupplementReminderPermission();
     } finally {
       setIsUpdating(false);
     }
   };
 
+  // The switch stays usable while the change is saved and the reminders are
+  // queued: the controller applies taps in order and shows the latest.
+  const changeEnabled = async (value) => {
+    const result = await setSupplementRemindersEnabled(value);
+    if (result && !result.saved) {
+      Alert.alert(
+        "Reminders not changed",
+        "We couldn't save that change. Please try again.",
+      );
+    }
+  };
+
   return (
-    <View style={styles.row}>
-      <View style={styles.rowCopy}>
+    <View style={[styles.row, largeText && styles.rowStacked]}>
+      <View style={[styles.rowCopy, largeText && styles.rowCopyStacked]}>
         <View style={styles.iconShell}>
           <Ionicons
             name="notifications-outline"
@@ -78,7 +93,7 @@ export function SupplementReminderSettings() {
           label="Allow"
           variant="overlay"
           size="sm"
-          onPress={() => runUpdate(requestSupplementReminderPermission)}
+          onPress={allowNotifications}
           disabled={isUpdating}
           accessibilityLabel="Allow notifications for supplement reminders"
           textStyle={styles.actionButtonText}
@@ -99,10 +114,8 @@ export function SupplementReminderSettings() {
         <Switch
           accessibilityLabel="Supplement reminders"
           value={reminderState.enabled}
-          onValueChange={(value) =>
-            runUpdate(() => setSupplementRemindersEnabled(value))
-          }
-          disabled={!isReady || isUpdating}
+          onValueChange={changeEnabled}
+          disabled={!isReady}
           trackColor={SWITCH_TRACK_COLORS}
           thumbColor="#FFFFFF"
           ios_backgroundColor={SWITCH_TRACK_COLORS.false}
@@ -120,6 +133,18 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: spacing.md,
     paddingHorizontal: spacing.md,
+  },
+  // Large text: the label gets the full width, the switch goes underneath.
+  rowStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+    paddingVertical: spacing.md,
+  },
+  rowCopyStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    alignSelf: "stretch",
   },
   rowCopy: {
     flex: 1,

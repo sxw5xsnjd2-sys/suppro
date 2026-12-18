@@ -113,8 +113,20 @@ function callAppleHealthMethod(methodName, options = {}) {
   });
 }
 
-function makeAppleEntry(metricKey, date, value, externalId, syncedAt) {
+function startOfLocalDay(dateLike) {
+  const parsed = new Date(dateLike);
+  parsed.setHours(0, 0, 0, 0);
+  return parsed;
+}
+
+function toLocalTime(dateLike) {
+  const parsed = new Date(dateLike);
+  return `${String(parsed.getHours()).padStart(2, "0")}:${String(parsed.getMinutes()).padStart(2, "0")}`;
+}
+
+function makeAppleEntry(metricKey, date, value, externalId, syncedAt, time) {
   return {
+    ...(time ? { time } : {}),
     id: `apple_health:${metricKey}:${date}:${externalId}`,
     externalId,
     type: metricKey,
@@ -131,35 +143,69 @@ function isSleepStageValue(value) {
   return normalized !== "INBED" && normalized !== "AWAKE";
 }
 
+// Time asleep per day, naps included. An iPhone and a Watch often record the
+// same night, so overlapping samples are joined and each minute counts once.
+// Sleep broken by less than SLEEP_SESSION_GAP_MS is one session, and belongs to
+// the day it ended on: a night isn't split at midnight.
+const SLEEP_SESSION_GAP_MS = 2 * 60 * 60 * 1000;
+
+// Minutes by the clock from midnight on `dateKey`.
+function toClockMinutes(ms, dateKey) {
+  const at = new Date(ms);
+  const [year, month, day] = dateKey.split("-").map(Number);
+  const days = Math.round(
+    (Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) -
+      Date.UTC(year, month - 1, day)) /
+      (24 * 60 * 60 * 1000)
+  );
+  return days * 24 * 60 + at.getHours() * 60 + at.getMinutes();
+}
+
 function normalizeSleepEntries(samples, syncedAt) {
-  const entriesByDate = new Map();
+  const intervals = (samples ?? [])
+    .filter((sample) => isSleepStageValue(sample?.value))
+    .map((sample) => ({
+      start: new Date(sample?.startDate).getTime(),
+      end: new Date(sample?.endDate).getTime(),
+    }))
+    .filter(({ start, end }) => Number.isFinite(start) && Number.isFinite(end) && end > start)
+    .sort((a, b) => a.start - b.start);
 
-  (samples ?? []).forEach((sample) => {
-    if (!isSleepStageValue(sample?.value)) return;
-
-    const start = new Date(sample?.startDate);
-    const end = new Date(sample?.endDate);
-
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return;
-    if (end <= start) return;
-
-    const date = toLocalISODate(end);
-    if (!date) return;
-
-    const durationHours = (end.getTime() - start.getTime()) / (1000 * 60 * 60);
-    const previous = entriesByDate.get(date) ?? 0;
-    entriesByDate.set(date, previous + durationHours);
+  const sessions = [];
+  intervals.forEach(({ start, end }) => {
+    const session = sessions[sessions.length - 1];
+    if (!session || start - session.end > SLEEP_SESSION_GAP_MS) {
+      sessions.push({ end, periods: [{ start, end }] });
+      return;
+    }
+    const period = session.periods[session.periods.length - 1];
+    if (start <= period.end) period.end = Math.max(period.end, end);
+    else session.periods.push({ start, end });
+    session.end = Math.max(session.end, end);
   });
 
-  return Array.from(entriesByDate.entries()).map(([date, value]) =>
-    makeAppleEntry(
-      "sleep",
-      date,
-      roundTo(value, 2),
-      `sleep:${date}`,
-      syncedAt
-    )
-  );
+  const periodsByDate = new Map();
+  sessions.forEach(({ end, periods }) => {
+    const date = toLocalISODate(end);
+    periodsByDate.set(date, [...(periodsByDate.get(date) ?? []), ...periods]);
+  });
+
+  return Array.from(periodsByDate.entries()).map(([date, periods]) => {
+    const asleepMs = periods.reduce((sum, { start, end }) => sum + end - start, 0);
+    return {
+      ...makeAppleEntry(
+        "sleep",
+        date,
+        roundTo(asleepMs / (1000 * 60 * 60), 2),
+        `sleep:${date}`,
+        syncedAt
+      ),
+      periods: periods.map(({ start, end }) => [
+        toClockMinutes(start, date),
+        toClockMinutes(end, date),
+      ]),
+    };
+  });
 }
 
 function latestSampleByDate(samples, metricKey, transformValue, syncedAt) {
@@ -199,7 +245,8 @@ function latestSampleByDate(samples, metricKey, transformValue, syncedAt) {
       date,
       payload.value,
       `${metricKey}:${rawExternalId}`,
-      syncedAt
+      syncedAt,
+      toLocalTime(payload.timestamp)
     );
   });
 }
@@ -341,15 +388,26 @@ export async function syncAppleHealth({ since } = {}) {
   }
 
   const syncedAt = new Date().toISOString();
-  const options = normalizeSyncRange(since);
+  // Whole days only: the store replaces every Apple Health value from the first
+  // day on, so a part-day would drop what was measured earlier that day.
+  const firstDay = startOfLocalDay(since || getDefaultSinceDate());
+  const options = normalizeSyncRange(firstDay);
   const syncedMetricKeys = [];
   const warnings = [];
   const entries = [];
 
   try {
-    const sleepSamples = await callAppleHealthMethod("getSleepSamples", options);
+    // The night that ends on the first day started the evening before.
+    const sleepSamples = await callAppleHealthMethod("getSleepSamples", {
+      ...options,
+      startDate: addDays(firstDay, -1).toISOString(),
+    });
     syncedMetricKeys.push("sleep");
-    entries.push(...normalizeSleepEntries(sleepSamples, syncedAt));
+    entries.push(
+      ...normalizeSleepEntries(sleepSamples, syncedAt).filter(
+        (entry) => entry.date >= toLocalISODate(firstDay)
+      )
+    );
   } catch (error) {
     warnings.push(error);
   }

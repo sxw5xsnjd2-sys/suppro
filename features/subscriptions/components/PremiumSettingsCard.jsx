@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { AppButton, PrimaryCard, StatusPill } from "@/components/common/ui";
 import { SUBSCRIPTION_STATUS_VIEWS } from "@/features/subscriptions/accessPolicy";
@@ -243,11 +244,13 @@ const styles = StyleSheet.create({
   },
   titleRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: spacing.sm,
   },
   title: {
+    flexShrink: 1,
     fontSize: 20,
     lineHeight: 24,
     fontFamily: typography.fontFamily.headingSemiBold,

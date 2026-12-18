@@ -8,9 +8,19 @@ import {
   PRESET_METRICS_BY_KEY,
   normalizeMetric,
 } from "./metricDefinitions";
+import {
+  createManualEntryId,
+  currentTimeKey,
+  getLatestManualEntry,
+} from "./entries";
 import { normalizeHealthEntry } from "./selectors";
 
 const HEALTH_STORE_VERSION = 4;
+
+// Raise this when the import changes how it reads Apple Health, to re-read the
+// recent history once. 2: total sleep without overlaps, and measuring times.
+// 3: when sleep was recorded, to spot naps that overlap it.
+export const APPLE_HEALTH_IMPORT_VERSION = 3;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -119,7 +129,14 @@ function buildInitialState() {
     connectionError: "",
     sourceSettings: {},
     lastSyncedAt: null,
+    appleHealthImportVersion: null,
+    // Onboarding entries the member deleted, so they aren't added again.
+    dismissedEntryIds: [],
   };
+}
+
+function normalizeDismissedEntryIds(input) {
+  return (Array.isArray(input) ? input : []).filter((id) => typeof id === "string");
 }
 
 function migrateHealthState(persistedState) {
@@ -138,6 +155,8 @@ function migrateHealthState(persistedState) {
     sourceSettings: normalizeSourceSettings(nextState.sourceSettings),
     lastSyncedAt:
       typeof nextState.lastSyncedAt === "string" ? nextState.lastSyncedAt : null,
+    appleHealthImportVersion: nextState.appleHealthImportVersion ?? null,
+    dismissedEntryIds: normalizeDismissedEntryIds(nextState.dismissedEntryIds),
   };
 }
 
@@ -148,6 +167,24 @@ function addManualEntry(entries, entry) {
   });
   if (!nextEntry) return uniqueEntries(entries);
   return uniqueEntries([...(entries ?? []), nextEntry]);
+}
+
+// Changes the value and note (and a nap's times) of one entry the member
+// logged. Its id, metric and date stay the same, and Apple Health readings are left alone.
+function updateManualEntry(entries, id, changes) {
+  return (entries ?? []).map((entry) => {
+    if (entry?.id !== id || entry.source === APPLE_HEALTH_ENTRY_SOURCE) return entry;
+
+    const next = { ...entry, editedAt: new Date().toISOString() };
+    ["value", "time", "start", "end"].forEach((key) => {
+      if (changes?.[key] !== undefined) next[key] = changes[key];
+    });
+    if (changes && "note" in changes) {
+      if (changes.note) next.note = changes.note;
+      else delete next.note;
+    }
+    return next;
+  });
 }
 
 function mergeAppleHealthEntries(state, payload) {
@@ -164,6 +201,11 @@ function mergeAppleHealthEntries(state, payload) {
   }));
 
   const syncedMetricKeySet = new Set(syncedMetricKeys);
+  // Re-reading old history replaces values but never only removes them: Apple
+  // Health answers with nothing when access has been turned off.
+  const reimportedDays = payload?.isReimport
+    ? new Set(nextAppleEntries.map((entry) => `${entry.type}:${entry.date}`))
+    : null;
 
   const preservedEntries = (Array.isArray(state.entries) ? state.entries : []).filter((entry) => {
     const normalized = normalizeStoredEntry(entry);
@@ -173,7 +215,10 @@ function mergeAppleHealthEntries(state, payload) {
     const isAppleEntry = normalized.source === APPLE_HEALTH_ENTRY_SOURCE;
     const isWithinWindow = !dateThreshold || normalized.date >= dateThreshold;
 
-    return !(isSyncedMetric && isAppleEntry && isWithinWindow);
+    const isReplaced =
+      !reimportedDays || reimportedDays.has(`${normalized.type}:${normalized.date}`);
+
+    return !(isSyncedMetric && isAppleEntry && isWithinWindow && isReplaced);
   });
 
   const nextSourceSettings = isPlainObject(state.sourceSettings)
@@ -192,6 +237,10 @@ function mergeAppleHealthEntries(state, payload) {
     connectionError: "",
     lastSyncedAt:
       typeof payload?.syncedAt === "string" ? payload.syncedAt : state.lastSyncedAt,
+    // If sleep couldn't be read, try the whole history again next time.
+    appleHealthImportVersion: syncedMetricKeys.includes("sleep")
+      ? APPLE_HEALTH_IMPORT_VERSION
+      : state.appleHealthImportVersion ?? null,
   };
 }
 
@@ -213,6 +262,8 @@ function sanitizeHealthStoreValue(parsed) {
       typeof parsed.state.lastSyncedAt === "string"
         ? parsed.state.lastSyncedAt
         : null,
+    appleHealthImportVersion: parsed.state.appleHealthImportVersion ?? null,
+    dismissedEntryIds: normalizeDismissedEntryIds(parsed.state.dismissedEntryIds),
   };
 
   const value = { state };
@@ -254,11 +305,42 @@ export const useHealthStore = create()(
       addEntry: (entry) =>
         set((state) => ({
           entries: addManualEntry(state.entries, entry),
+          dismissedEntryIds: normalizeDismissedEntryIds(state.dismissedEntryIds).filter(
+            (id) => id !== entry?.id
+          ),
         })),
+
+      updateEntry: (id, changes) =>
+        set((state) => ({
+          entries: updateManualEntry(state.entries, id, changes),
+        })),
+
+      // The score sliders: changes the day's most recent entry and keeps its
+      // note, or adds the day's first entry. Earlier entries are left alone.
+      setLatestScore: ({ type, date, value }) =>
+        set((state) => {
+          const existing = getLatestManualEntry(state.entries, type, date);
+          return {
+            entries: existing
+              ? updateManualEntry(state.entries, existing.id, { value })
+              : addManualEntry(state.entries, {
+                  id: createManualEntryId(),
+                  type,
+                  value,
+                  date,
+                  time: currentTimeKey(),
+                }),
+          };
+        }),
 
       deleteEntry: (id) =>
         set((state) => ({
           entries: (state.entries ?? []).filter((entry) => entry.id !== id),
+          dismissedEntryIds: String(id).startsWith("onboarding:")
+            ? Array.from(
+                new Set([...normalizeDismissedEntryIds(state.dismissedEntryIds), id])
+              )
+            : normalizeDismissedEntryIds(state.dismissedEntryIds),
         })),
 
       addMetric: (metric) =>

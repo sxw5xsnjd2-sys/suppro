@@ -17,6 +17,7 @@ import {
   lookupBarcodeProviders,
   releaseBarcodeScan,
   requestScanRecovery,
+  resolveBarcodeScan,
 } from "@src/data/scanBarcodeApi";
 import { fetchIngredientMatchCatalog } from "@src/data/getIngredientMatchCatalog";
 import { persistDsldProduct } from "@src/data/persistGoUpcProduct";
@@ -45,6 +46,12 @@ import {
   extractBestIngredientCandidates,
   matchIngredientsToCatalog,
 } from "./ingredientMatching";
+import {
+  buildDsldSecondaryProduct,
+  enrichDsldProductWithGoUpcCosmetics,
+} from "./dsldScanProduct";
+import { buildMasterScanProduct } from "./masterScanProduct";
+import { shouldUseStructuredScanIngredients } from "./scanIngredients";
 import {
   buildScanResultHydrationKey,
   invalidateScanResultHydration,
@@ -288,115 +295,6 @@ function createInitialState() {
   };
 }
 
-function shouldUseStructuredLocalIngredients(product) {
-  return (
-    (trimString(product?.scanDataSource) === "supplement_products_master" ||
-      trimString(product?.scanDataSource) === "dsld") &&
-    Array.isArray(product?.sourceIngredients) &&
-    product.sourceIngredients.length > 0
-  );
-}
-
-function mapDsldIngredientRow(row, ingredientType) {
-  const name = trimString(row?.ingredient_name) || trimString(row?.name);
-  if (!name) {
-    return null;
-  }
-
-  const dosageValueRaw = row?.amount_per_serving;
-  const dosageValue =
-    typeof dosageValueRaw === "number" && Number.isFinite(dosageValueRaw)
-      ? dosageValueRaw
-      : Number.parseFloat(String(dosageValueRaw ?? "").trim());
-  const dosageUnit = trimString(row?.amount_unit) || null;
-  const hasValidDosageValue = Number.isFinite(dosageValue);
-  const dosageDisplay =
-    hasValidDosageValue && dosageUnit ? `${dosageValue}${dosageUnit}` : null;
-
-  return {
-    ...row,
-    name,
-    amount: hasValidDosageValue ? dosageValue : null,
-    unit: dosageUnit,
-    dosageValue: hasValidDosageValue ? dosageValue : null,
-    dosageUnit,
-    dosageDisplay,
-    ingredientType,
-    ingredient_type: ingredientType,
-    parentBlend:
-      trimString(row?.parentBlend) ||
-      trimString(row?.parent_blend) ||
-      trimString(row?.blend_name) ||
-      null,
-    parent_blend:
-      trimString(row?.parent_blend) ||
-      trimString(row?.parentBlend) ||
-      trimString(row?.blend_name) ||
-      null,
-  };
-}
-
-function buildDsldSecondaryProduct({
-  barcode,
-  product,
-  dsldMatch,
-  sourceDecision,
-}) {
-  const dsldSourceIngredients = [
-    ...(Array.isArray(dsldMatch?.active_ingredients_with_disclosed_dose)
-      ? dsldMatch.active_ingredients_with_disclosed_dose.map((row) =>
-          mapDsldIngredientRow(row, "active_with_disclosed_dose"),
-        )
-      : []),
-    ...(Array.isArray(dsldMatch?.active_ingredients_without_disclosed_dose)
-      ? dsldMatch.active_ingredients_without_disclosed_dose.map((row) =>
-          mapDsldIngredientRow(row, "active_without_disclosed_dose"),
-        )
-      : []),
-    ...(Array.isArray(dsldMatch?.proprietary_blend_rows)
-      ? dsldMatch.proprietary_blend_rows.map((row) =>
-          mapDsldIngredientRow(row, "proprietary_blend"),
-        )
-      : []),
-  ].filter(Boolean);
-  const dsldIngredientsText = dsldSourceIngredients
-    .map((row) => trimString(row.name))
-    .filter(Boolean)
-    .join(", ");
-  const productSourceIngredients = Array.isArray(product?.sourceIngredients)
-    ? product.sourceIngredients
-    : [];
-
-  return {
-    ...(product && typeof product === "object" ? product : {}),
-    barcode: trimString(barcode) || trimString(product?.barcode),
-    brand:
-      trimString(product?.brand) || trimString(dsldMatch?.brand_name) || null,
-    productName:
-      trimString(product?.productName) ||
-      trimString(dsldMatch?.product_name) ||
-      null,
-    ingredientsText:
-      trimString(product?.ingredientsText) || dsldIngredientsText,
-    sourceIngredients:
-      productSourceIngredients.length > 0
-        ? productSourceIngredients
-        : dsldSourceIngredients,
-    sourceStatus:
-      typeof product?.sourceStatus === "number" ? product.sourceStatus : null,
-    sourceStatusVerbose: trimString(product?.sourceStatusVerbose) || null,
-    scanDataSource: trimString(product?.scanDataSource) || "dsld",
-    servingSizeText:
-      trimString(product?.servingSizeText) ||
-      trimString(dsldMatch?.serving_size) ||
-      null,
-    imageUrl: trimString(product?.imageUrl) || null,
-    imageSourceUrl: trimString(product?.imageSourceUrl) || null,
-    dsldMatch,
-    sourceDecision,
-  };
-}
-
 function getProductImageUrl(product) {
   return (
     trimString(product?.imageUrl) ||
@@ -404,38 +302,6 @@ function getProductImageUrl(product) {
     trimString(product?.image) ||
     null
   );
-}
-
-function enrichDsldProductWithGoUpcCosmetics(product, goUpcProduct) {
-  const goUpcImageUrl = getProductImageUrl(goUpcProduct);
-  const productImageUrl = getProductImageUrl(product);
-  const goUpcProductName =
-    trimString(goUpcProduct?.productName) || trimString(goUpcProduct?.name);
-
-  return {
-    ...product,
-    imageUrl: productImageUrl || goUpcImageUrl,
-    imageSourceUrl:
-      trimString(product?.imageSourceUrl) ||
-      trimString(product?.image_source_url) ||
-      trimString(goUpcProduct?.imageSourceUrl) ||
-      trimString(goUpcProduct?.image_source_url) ||
-      goUpcImageUrl ||
-      null,
-    imageProvider:
-      trimString(product?.imageProvider) ||
-      trimString(product?.image_provider) ||
-      (goUpcImageUrl ? "go_upc" : null),
-    imageDataSource:
-      trimString(product?.imageDataSource) ||
-      trimString(product?.image_data_source) ||
-      (goUpcImageUrl ? "go_upc" : null),
-    displayName:
-      trimString(product?.displayName) ||
-      trimString(product?.display_name) ||
-      goUpcProductName ||
-      null,
-  };
 }
 
 function getActiveIngredientsJson(product) {
@@ -478,8 +344,8 @@ function isVerifiedMasterBarcodeProduct(product) {
   );
 }
 
-async function persistCanonicalDsldProduct(product, barcodeType, telemetry) {
-  const persisted = await persistDsldProduct(product, barcodeType, telemetry);
+// The catalogue record saved for a DSLD match, merged into the scan result.
+function applyPersistedDsldRecord(product, persisted) {
   if (!persisted?.productId) {
     return product;
   }
@@ -494,6 +360,11 @@ async function persistCanonicalDsldProduct(product, barcodeType, telemetry) {
       "dsld_verified",
     hasIncompleteDetails: false,
   };
+}
+
+async function persistCanonicalDsldProduct(product, barcodeType, telemetry) {
+  const persisted = await persistDsldProduct(product, barcodeType, telemetry);
+  return applyPersistedDsldRecord(product, persisted);
 }
 
 function logScannerSource(source, product) {
@@ -695,6 +566,91 @@ async function maybeApplyImageFallback(product) {
     );
     return product;
   }
+}
+
+// The scan result from scan-barcode's "resolve" answer (Stage B). It is
+// built with the same modules the server used to decide whether the scan
+// shows usable ingredients, so the charge and the screen agree.
+async function buildResolvedScanProduct(resolved, { barcode, latencyTrace }) {
+  const source = trimString(resolved?.source);
+  const dsld =
+    resolved?.dsld && typeof resolved.dsld === "object" ? resolved.dsld : null;
+  const result = {
+    product: null,
+    extractionSource: null,
+    offFound: false,
+    offQuality: "missing",
+    dsldChecked: Boolean(dsld?.checked),
+    dsldCacheHit: Boolean(dsld?.cacheHit),
+    dsldConfidence: dsld?.confidence ?? null,
+  };
+  if (resolved?.status !== "found") {
+    return result;
+  }
+
+  if (source === "catalog" && resolved.master && typeof resolved.master === "object") {
+    const product = buildMasterScanProduct(resolved.master, barcode);
+    if (product) {
+      result.product = product;
+      result.extractionSource = trimString(product.scanDataSource) || null;
+      logScannerSource("local", product);
+    }
+    return result;
+  }
+
+  if (source === "dsld" && dsld?.match && typeof dsld.match === "object") {
+    let product = buildDsldSecondaryProduct({
+      barcode,
+      product: null,
+      dsldMatch: dsld.match,
+      sourceDecision: buildScanDebugMetadata({
+        offFound: false,
+        offQuality: "missing",
+        dsldChecked: result.dsldChecked,
+        dsldCacheHit: result.dsldCacheHit,
+        dsldConfidence: result.dsldConfidence,
+        finalSourceUsed: "photo_fallback_with_dsld",
+      }),
+    });
+    if (!getProductImageUrl(product) && resolved.image && typeof resolved.image === "object") {
+      product = enrichDsldProductWithGoUpcCosmetics(product, resolved.image);
+    }
+    product = applyPersistedDsldRecord(product, resolved.persisted);
+    result.product = product;
+    result.extractionSource = "dsld";
+    logScannerSource("dsld", product);
+    return result;
+  }
+
+  if (source === "provider" && resolved.product && typeof resolved.product === "object") {
+    const providerSource =
+      trimString(resolved.product.scanDataSource) ||
+      trimString(resolved.provider) ||
+      "go_upc";
+    const persisted =
+      resolved.persisted && typeof resolved.persisted === "object" && resolved.persisted.productId
+        ? resolved.persisted
+        : null;
+    let product = {
+      ...mergePersistedProduct(resolved.product, persisted),
+      hasIncompleteDetails: true,
+    };
+    if (providerSource === "open_food_facts") {
+      result.offFound = true;
+      result.offQuality = trimString(resolved.product.ingredientsText)
+        ? "ingredient_text"
+        : "metadata_only";
+      product = await latencyTrace.measure(
+        "product_image_enrichment",
+        () => maybeApplyImageFallback(product),
+        { provider: "enrich_product_image" },
+      );
+    }
+    result.product = product;
+    result.extractionSource = trimString(product?.scanDataSource) || providerSource;
+    logScannerSource(result.extractionSource, product);
+  }
+  return result;
 }
 
 function queueDeferredVerifiedMasterIngredientMatching({
@@ -967,21 +923,22 @@ export const useScannerStore = create((set, get) => ({
       let dsldConfidence = null;
       const lookupFailures = [];
 
-      // Admission: a free member with no scans left gets the paywall before
-      // any lookup. "succeeded" means the server found the product in the
-      // catalogue and has already counted the scan.
-      const admission = await latencyTrace.measure(
-        "scan_admission",
+      // Stage B: the server resolves the whole scan in one request
+      // (admission, catalogue, NIH DSLD, providers, saving and charging).
+      // "succeeded" means the scan has already been counted.
+      let scanFinalized = false;
+      let scanMetered = false;
+      const resolved = await latencyTrace.measure(
+        "scan_resolution_server",
         () =>
-          beginBarcodeScan({
+          resolveBarcodeScan({
             operationId: scanOperationId,
             barcode: nextBarcode,
             barcodeType: nextBarcodeType,
           }),
         { provider: "scan_barcode" },
       );
-      let scanFinalized = admission?.status === "succeeded";
-      const scanMetered = admission?.status === "reserved" || scanFinalized;
+      const legacyFlow = resolved?.unsupported === true;
       const recordSuccessfulScan = async (source) => {
         if (!scanMetered || scanFinalized) return;
         scanFinalized = true;
@@ -1001,249 +958,288 @@ export const useScannerStore = create((set, get) => ({
         }
       };
 
-      const finishMasterLookup = latencyTrace.start(
-        "master_database_lookup",
-        { provider: "supplement_products_master" },
-      );
-      try {
-        logScanTiming(scanRequestId, "master_lookup_started", {
+      if (!legacyFlow) {
+        scanFinalized = resolved?.scan === "succeeded";
+        scanMetered = resolved?.scan === "reserved" || scanFinalized;
+        ({
+          product,
+          extractionSource,
+          offFound,
+          offQuality,
+          dsldChecked,
+          dsldCacheHit,
+          dsldConfidence,
+        } = await buildResolvedScanProduct(resolved, {
           barcode: nextBarcode,
-          barcodeType: nextBarcodeType,
-        });
-        product = await fetchSupplementProductsMasterScanProduct(
-          nextBarcode,
-          nextBarcodeType,
-          { scanRequestId },
-        );
-        finishMasterLookup({
-          cacheHit: Boolean(product),
-          cacheStatus: product ? "hit" : "miss",
-          found: Boolean(product),
-          masterDatabaseHit: Boolean(product),
-          success: true,
-        });
-        logScanTiming(scanRequestId, "master_lookup_completed", {
-          found: Boolean(product),
-          productId: trimString(product?.productId) || null,
-        });
-        logScanTiming(
-          scanRequestId,
-          product ? "master_product_found" : "master_product_missed",
-          {
-            verificationStatus:
-              trimString(product?.verificationStatus) || null,
-          },
-        );
-        extractionSource = trimString(product?.scanDataSource) || null;
-        if (product) {
-          logScannerSource("local", product);
+          latencyTrace,
+        }));
+        if (resolved?.status === "found" && !product) {
+          // An answer the app can't read is never shown as "not found".
+          lookupFailures.push(new Error("unreadable_resolution"));
         }
-      } catch (localLookupError) {
-        lookupFailures.push(localLookupError);
-        finishMasterLookup({
-          success: false,
-          error: localLookupError,
-        });
-        logScanTiming(scanRequestId, "master_lookup_completed", {
-          found: false,
-          failed: true,
-          error: trimString(localLookupError?.message) || "unknown_error",
-        });
-        logBuildAwareDiagnostic(
-          "warn",
-          "[scanner] supplement master lookup failed; falling back to DSLD",
-          {
-            developmentDetails: {
-              message:
-                typeof localLookupError?.message === "string"
-                  ? localLookupError.message
-                  : "Unknown error",
-            },
-          },
-        );
-      }
-
-      if (!product && retailBarcode) {
-        logScanTiming(scanRequestId, "fallback_lookup_started", {
-          fallback: "dsld",
-        });
-        const finishDsld = latencyTrace.start("dsld_total", {
-          provider: "dsld",
-        });
-        let dsldResult;
-        try {
-          dsldResult = await maybeFetchDsldScanMatch({
-            barcode: nextBarcode,
-            barcodeType: nextBarcodeType,
-            productName: "",
-            telemetry: latencyTrace,
-          });
-          finishDsld({
-            cacheHit: dsldResult.cacheHit,
-            cacheStatus: dsldResult.cacheHit ? "hit" : "miss",
-            found: Boolean(dsldResult.dsldMatch),
-            success: true,
-          });
-        } catch (error) {
-          finishDsld({ success: false, error });
-          throw error;
-        }
-        dsldChecked = dsldResult.checked;
-        dsldCacheHit = dsldResult.cacheHit;
-        dsldConfidence = dsldResult.confidence;
-
-        if (dsldResult.dsldMatch) {
-          const sourceDecision = buildScanDebugMetadata({
-            offFound,
-            offQuality,
-            dsldChecked,
-            dsldCacheHit,
-            dsldConfidence,
-            finalSourceUsed: "photo_fallback_with_dsld",
-          });
-          product = buildDsldSecondaryProduct({
-            barcode: nextBarcode,
-            product: null,
-            dsldMatch: dsldResult.dsldMatch,
-            sourceDecision,
-          });
-          if (!getProductImageUrl(product)) {
-            try {
-              logScanTiming(scanRequestId, "fallback_lookup_started", {
-                fallback: "go_upc_cosmetic_enrichment",
-              });
-              const finishGoUpcCosmetics = latencyTrace.start(
-                "external_provider_call",
-                { mode: "cosmetic_enrichment", provider: "go_upc" },
-              );
-              let goUpcCosmetics;
-              try {
-                goUpcCosmetics =
-                  (
-                    await lookupBarcodeProviders({
-                      operationId: scanOperationId,
-                      barcode: nextBarcode,
-                      barcodeType: nextBarcodeType,
-                      purpose: "image",
-                    })
-                  )?.product ?? null;
-                finishGoUpcCosmetics({
-                  found: Boolean(goUpcCosmetics),
-                  success: true,
-                });
-              } catch (error) {
-                finishGoUpcCosmetics({ success: false, error });
-                throw error;
-              }
-              if (goUpcCosmetics) {
-                product = enrichDsldProductWithGoUpcCosmetics(
-                  product,
-                  goUpcCosmetics,
-                );
-              }
-            } catch (goUpcError) {
-              logBuildAwareDiagnostic(
-                "warn",
-                "[scanner] Go-UPC cosmetic enrichment failed after DSLD match",
-                {
-                  developmentDetails: {
-                    message:
-                      typeof goUpcError?.message === "string"
-                        ? goUpcError.message
-                        : "Unknown error",
-                  },
-                },
-              );
-            }
-          }
-          product = await latencyTrace.measure(
-            "product_persistence",
-            () =>
-              persistCanonicalDsldProduct(
-                product,
-                nextBarcodeType,
-                latencyTrace,
-              ),
-            { provider: "supabase", source: "dsld" },
-          );
-          extractionSource = "dsld";
-          logScannerSource("dsld", product);
-        }
-      }
-
-      // Healthcare API, Go-UPC, EAN-Search and Open Food Facts are called by
-      // the scan-barcode Edge Function, which holds their credentials and
-      // stops at the first provider with the product.
-      if (!product && retailBarcode) {
-        try {
-          logScanTiming(scanRequestId, "fallback_lookup_started", {
-            fallback: "server_providers",
-          });
-          const finishProviders = latencyTrace.start("external_provider_call", {
-            provider: "scan_barcode",
-          });
-          let providerResult;
-          try {
-            providerResult = await lookupBarcodeProviders({
+      } else {
+        // A server without "resolve": the app runs the lookups itself, as
+        // before Stage B (begin, catalogue, DSLD, providers, complete).
+        // Admission: a free member with no scans left gets the paywall before
+        // any lookup. "succeeded" means the server found the product in the
+        // catalogue and has already counted the scan.
+        const admission = await latencyTrace.measure(
+          "scan_admission",
+          () =>
+            beginBarcodeScan({
               operationId: scanOperationId,
               barcode: nextBarcode,
               barcodeType: nextBarcodeType,
-            });
-            finishProviders({ found: Boolean(providerResult), success: true });
-          } catch (error) {
-            finishProviders({ success: false, error });
-            throw error;
+            }),
+          { provider: "scan_barcode" },
+        );
+        scanFinalized = admission?.status === "succeeded";
+        scanMetered = admission?.status === "reserved" || scanFinalized;
+        const finishMasterLookup = latencyTrace.start(
+          "master_database_lookup",
+          { provider: "supplement_products_master" },
+        );
+        try {
+          logScanTiming(scanRequestId, "master_lookup_started", {
+            barcode: nextBarcode,
+            barcodeType: nextBarcodeType,
+          });
+          product = await fetchSupplementProductsMasterScanProduct(
+            nextBarcode,
+            nextBarcodeType,
+            { scanRequestId },
+          );
+          finishMasterLookup({
+            cacheHit: Boolean(product),
+            cacheStatus: product ? "hit" : "miss",
+            found: Boolean(product),
+            masterDatabaseHit: Boolean(product),
+            success: true,
+          });
+          logScanTiming(scanRequestId, "master_lookup_completed", {
+            found: Boolean(product),
+            productId: trimString(product?.productId) || null,
+          });
+          logScanTiming(
+            scanRequestId,
+            product ? "master_product_found" : "master_product_missed",
+            {
+              verificationStatus:
+                trimString(product?.verificationStatus) || null,
+            },
+          );
+          extractionSource = trimString(product?.scanDataSource) || null;
+          if (product) {
+            logScannerSource("local", product);
           }
-          if (providerResult?.product) {
-            const providerSource =
-              trimString(providerResult.product.scanDataSource) ||
-              trimString(providerResult.provider) ||
-              "go_upc";
-            scanFinalized = scanFinalized || providerResult.finalized;
-            // The server saves its own copy of the provider's product and
-            // returns the record; the app's copy isn't sent back to be saved.
-            product = mergePersistedProduct(
-              providerResult.product,
-              providerResult.persisted,
-            );
-            product = {
-              ...product,
-              hasIncompleteDetails: true,
-            };
-            if (providerSource === "open_food_facts") {
-              offFound = true;
-              offQuality = trimString(providerResult.product.ingredientsText)
-                ? "ingredient_text"
-                : "metadata_only";
-              product = await latencyTrace.measure(
-                "product_image_enrichment",
-                () => maybeApplyImageFallback(product),
-                { provider: "enrich_product_image" },
-              );
-            }
-            extractionSource =
-              trimString(product?.scanDataSource) || providerSource;
-            logScannerSource(extractionSource, product);
-          }
-        } catch (providerError) {
-          if (isScanQuotaExceededFailure(providerError)) {
-            throw providerError;
-          }
-          lookupFailures.push(providerError);
+        } catch (localLookupError) {
+          lookupFailures.push(localLookupError);
+          finishMasterLookup({
+            success: false,
+            error: localLookupError,
+          });
+          logScanTiming(scanRequestId, "master_lookup_completed", {
+            found: false,
+            failed: true,
+            error: trimString(localLookupError?.message) || "unknown_error",
+          });
           logBuildAwareDiagnostic(
             "warn",
-            "[scanner] product data providers failed after database misses",
+            "[scanner] supplement master lookup failed; falling back to DSLD",
             {
               developmentDetails: {
-                code: trimString(providerError?.code) || null,
                 message:
-                  typeof providerError?.message === "string"
-                    ? providerError.message
+                  typeof localLookupError?.message === "string"
+                    ? localLookupError.message
                     : "Unknown error",
               },
             },
           );
         }
+
+        if (!product && retailBarcode) {
+          logScanTiming(scanRequestId, "fallback_lookup_started", {
+            fallback: "dsld",
+          });
+          const finishDsld = latencyTrace.start("dsld_total", {
+            provider: "dsld",
+          });
+          let dsldResult;
+          try {
+            dsldResult = await maybeFetchDsldScanMatch({
+              barcode: nextBarcode,
+              barcodeType: nextBarcodeType,
+              productName: "",
+              telemetry: latencyTrace,
+            });
+            finishDsld({
+              cacheHit: dsldResult.cacheHit,
+              cacheStatus: dsldResult.cacheHit ? "hit" : "miss",
+              found: Boolean(dsldResult.dsldMatch),
+              success: true,
+            });
+          } catch (error) {
+            finishDsld({ success: false, error });
+            throw error;
+          }
+          dsldChecked = dsldResult.checked;
+          dsldCacheHit = dsldResult.cacheHit;
+          dsldConfidence = dsldResult.confidence;
+
+          if (dsldResult.dsldMatch) {
+            const sourceDecision = buildScanDebugMetadata({
+              offFound,
+              offQuality,
+              dsldChecked,
+              dsldCacheHit,
+              dsldConfidence,
+              finalSourceUsed: "photo_fallback_with_dsld",
+            });
+            product = buildDsldSecondaryProduct({
+              barcode: nextBarcode,
+              product: null,
+              dsldMatch: dsldResult.dsldMatch,
+              sourceDecision,
+            });
+            if (!getProductImageUrl(product)) {
+              try {
+                logScanTiming(scanRequestId, "fallback_lookup_started", {
+                  fallback: "go_upc_cosmetic_enrichment",
+                });
+                const finishGoUpcCosmetics = latencyTrace.start(
+                  "external_provider_call",
+                  { mode: "cosmetic_enrichment", provider: "go_upc" },
+                );
+                let goUpcCosmetics;
+                try {
+                  goUpcCosmetics =
+                    (
+                      await lookupBarcodeProviders({
+                        operationId: scanOperationId,
+                        barcode: nextBarcode,
+                        barcodeType: nextBarcodeType,
+                        purpose: "image",
+                      })
+                    )?.product ?? null;
+                  finishGoUpcCosmetics({
+                    found: Boolean(goUpcCosmetics),
+                    success: true,
+                  });
+                } catch (error) {
+                  finishGoUpcCosmetics({ success: false, error });
+                  throw error;
+                }
+                if (goUpcCosmetics) {
+                  product = enrichDsldProductWithGoUpcCosmetics(
+                    product,
+                    goUpcCosmetics,
+                  );
+                }
+              } catch (goUpcError) {
+                logBuildAwareDiagnostic(
+                  "warn",
+                  "[scanner] Go-UPC cosmetic enrichment failed after DSLD match",
+                  {
+                    developmentDetails: {
+                      message:
+                        typeof goUpcError?.message === "string"
+                          ? goUpcError.message
+                          : "Unknown error",
+                    },
+                  },
+                );
+              }
+            }
+            product = await latencyTrace.measure(
+              "product_persistence",
+              () =>
+                persistCanonicalDsldProduct(
+                  product,
+                  nextBarcodeType,
+                  latencyTrace,
+                ),
+              { provider: "supabase", source: "dsld" },
+            );
+            extractionSource = "dsld";
+            logScannerSource("dsld", product);
+          }
+        }
+
+        // Healthcare API, Go-UPC, EAN-Search and Open Food Facts are called by
+        // the scan-barcode Edge Function, which holds their credentials and
+        // stops at the first provider with the product.
+        if (!product && retailBarcode) {
+          try {
+            logScanTiming(scanRequestId, "fallback_lookup_started", {
+              fallback: "server_providers",
+            });
+            const finishProviders = latencyTrace.start("external_provider_call", {
+              provider: "scan_barcode",
+            });
+            let providerResult;
+            try {
+              providerResult = await lookupBarcodeProviders({
+                operationId: scanOperationId,
+                barcode: nextBarcode,
+                barcodeType: nextBarcodeType,
+              });
+              finishProviders({ found: Boolean(providerResult), success: true });
+            } catch (error) {
+              finishProviders({ success: false, error });
+              throw error;
+            }
+            if (providerResult?.product) {
+              const providerSource =
+                trimString(providerResult.product.scanDataSource) ||
+                trimString(providerResult.provider) ||
+                "go_upc";
+              scanFinalized = scanFinalized || providerResult.finalized;
+              // The server saves its own copy of the provider's product and
+              // returns the record; the app's copy isn't sent back to be saved.
+              product = mergePersistedProduct(
+                providerResult.product,
+                providerResult.persisted,
+              );
+              product = {
+                ...product,
+                hasIncompleteDetails: true,
+              };
+              if (providerSource === "open_food_facts") {
+                offFound = true;
+                offQuality = trimString(providerResult.product.ingredientsText)
+                  ? "ingredient_text"
+                  : "metadata_only";
+                product = await latencyTrace.measure(
+                  "product_image_enrichment",
+                  () => maybeApplyImageFallback(product),
+                  { provider: "enrich_product_image" },
+                );
+              }
+              extractionSource =
+                trimString(product?.scanDataSource) || providerSource;
+              logScannerSource(extractionSource, product);
+            }
+          } catch (providerError) {
+            if (isScanQuotaExceededFailure(providerError)) {
+              throw providerError;
+            }
+            lookupFailures.push(providerError);
+            logBuildAwareDiagnostic(
+              "warn",
+              "[scanner] product data providers failed after database misses",
+              {
+                developmentDetails: {
+                  code: trimString(providerError?.code) || null,
+                  message:
+                    typeof providerError?.message === "string"
+                      ? providerError.message
+                      : "Unknown error",
+                },
+              },
+            );
+          }
+        }
+
       }
 
       if (!product) {
@@ -1275,7 +1271,7 @@ export const useScannerStore = create((set, get) => ({
       });
       const ingredientExtractionStartedAt =
         globalThis.performance?.now?.() ?? Date.now();
-      const ingredients = shouldUseStructuredLocalIngredients(product)
+      const ingredients = shouldUseStructuredScanIngredients(product)
         ? extractIngredientCandidatesFromList(product.sourceIngredients, {
             scanRequestId,
             logTiming: logScanTiming,
@@ -1555,6 +1551,7 @@ export const useScannerStore = create((set, get) => ({
   },
 
   enhanceScanWithPhotos: async ({
+    expectedAccountId,
     scanSessionId,
     ingredientsPhoto,
     latencyTraceId,
@@ -1674,7 +1671,7 @@ export const useScannerStore = create((set, get) => ({
           productImage,
           scanOperationId,
         },
-        { telemetry: latencyTrace },
+        { telemetry: latencyTrace, expectedAccountId },
       );
 
       const finishAfterEdge = latencyTrace.start(

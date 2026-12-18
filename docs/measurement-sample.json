@@ -1,0 +1,229 @@
+{
+  "schemaVersion": 4,
+  "meta": {
+    "testDataLabel": "SYNTHETIC DATA ONLY"
+  },
+  "quarters": [
+    {
+      "quarter": "2026-07-01",
+      "metrics": [
+        {
+          "metric": "api",
+          "cohort": "azure_document_intelligence/photo_ocr",
+          "buckets": {
+            "requests": 160,
+            "unknown_cost": 160,
+            "units": 160
+          }
+        },
+        {
+          "metric": "api",
+          "cohort": "openai/ai_chat",
+          "buckets": {
+            "requests": 140,
+            "unknown_cost": 20,
+            "micros_GBP": 12000000,
+            "input_tokens": 250000,
+            "cached_input_tokens": 40000,
+            "output_tokens": 30000
+          }
+        },
+        {
+          "metric": "begins",
+          "cohort": "all",
+          "buckets": {
+            "volume": "500–999"
+          }
+        },
+        {
+          "metric": "catalogue",
+          "cohort": "all",
+          "buckets": {
+            "percent": 48,
+            "volume": "500–999"
+          }
+        },
+        {
+          "metric": "catalogue_ingredients",
+          "cohort": "all",
+          "buckets": {
+            "percent": 75,
+            "volume": "250–499"
+          }
+        },
+        {
+          "metric": "fallback",
+          "cohort": "all",
+          "buckets": {
+            "percent": 54.5,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "fallback_label",
+          "cohort": "all",
+          "buckets": {
+            "percent": 65,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "photo_extraction",
+          "cohort": "all",
+          "buckets": {
+            "percent": 70,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "photo_ocr",
+          "cohort": "missing_product",
+          "buckets": {
+            "percent": 84,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "photo_recovery",
+          "cohort": "missing_product",
+          "buckets": {
+            "percent": 48,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "photo_saved",
+          "cohort": "missing_product",
+          "buckets": {
+            "percent": 62,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "provider",
+          "cohort": "go_upc",
+          "buckets": {
+            "percent": 40,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "provider_latency",
+          "cohort": "go_upc",
+          "buckets": {
+            "p50": 1000
+          }
+        },
+        {
+          "metric": "provider_requests",
+          "cohort": "go_upc",
+          "buckets": {
+            "http": 260
+          }
+        },
+        {
+          "metric": "resolution",
+          "cohort": "all",
+          "buckets": {
+            "percent": 71.4,
+            "volume": "250–499"
+          }
+        },
+        {
+          "metric": "resolution_availability",
+          "cohort": "all",
+          "buckets": {
+            "percent": 94.2,
+            "volume": "250–499"
+          }
+        },
+        {
+          "metric": "resolution_dose_complete",
+          "cohort": "all",
+          "buckets": {
+            "percent": 41,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_dose_usable",
+          "cohort": "all",
+          "buckets": {
+            "percent": 64,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_ingredient_data",
+          "cohort": "all",
+          "buckets": {
+            "percent": 85,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_ingredient_match",
+          "cohort": "all",
+          "buckets": {
+            "percent": 76.5,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_latency",
+          "cohort": "all",
+          "buckets": {
+            "p50": 2000
+          }
+        },
+        {
+          "metric": "resolution_score_ready",
+          "cohort": "all",
+          "buckets": {
+            "percent": 38.5,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_source",
+          "cohort": "catalogue",
+          "buckets": {
+            "percent": 58,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_source",
+          "cohort": "dsld",
+          "buckets": {
+            "percent": 12,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_source",
+          "cohort": "provider",
+          "buckets": {
+            "percent": 30,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolution_verified_record",
+          "cohort": "all",
+          "buckets": {
+            "percent": 70,
+            "volume": "100–249"
+          }
+        },
+        {
+          "metric": "resolutions",
+          "cohort": "all",
+          "buckets": {
+            "volume": "250–499"
+          }
+        }
+      ]
+    }
+  ]
+}

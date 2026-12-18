@@ -1,5 +1,6 @@
 import React from "react";
-import { ActivityIndicator, Modal, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Modal, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import {
   AppButton,
   AppModalSurface,

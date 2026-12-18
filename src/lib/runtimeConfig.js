@@ -50,6 +50,12 @@ const expoExtraEnableDsldLookup = firstNonEmptyString([
   expoGoConfigExtra?.enableDsldLookup,
 ]);
 
+// The website that opens shared Stack links, for example
+// https://www.suppro.co.uk. Leave unset until it hosts the files described in
+// docs/stack-links.md: links then use suppro://.
+export const STACK_LINK_ORIGIN =
+  process.env.EXPO_PUBLIC_STACK_LINK_ORIGIN?.trim() ?? "";
+
 export const SUPABASE_URL = processEnvUrl || expoExtraUrl;
 export const SUPABASE_ANON_KEY = processEnvAnonKey || expoExtraAnonKey;
 // Product-data provider credentials (Healthcare API, Go-UPC, EAN-Search) are

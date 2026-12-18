@@ -1,12 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
-import {
-  Alert,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { Alert, Pressable, StyleSheet, View } from "react-native";
+import { Text, TextInput } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -15,8 +9,7 @@ import { appTheme, spacing, typography } from "@/theme";
 import ExitIcon from "@/assets/icons/profile/exit.svg";
 import { supabase } from "@src/lib/supabase";
 import {
-  DELETE_ACCOUNT_FUNCTION_NAME,
-  forceClearDeletedAccountLocalState,
+  deleteAccountAndClearLocalState,
   isLikelyEmail,
   loadCurrentAccountProfile,
   normalizeEmail,
@@ -247,50 +240,13 @@ export default function AccountScreen() {
     startNavigationHandoff(NAVIGATION_HANDOFFS.ACCOUNT_DELETION);
 
     try {
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
-
-      if (sessionError) {
-        throw sessionError;
-      }
-
-      const accessToken = sessionData?.session?.access_token;
-      if (!accessToken) {
-        throw new Error("You must be logged in to delete your account.");
-      }
-
-      const { error: invokeError } = await supabase.functions.invoke(
-        DELETE_ACCOUNT_FUNCTION_NAME,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      );
-
-      if (invokeError) {
-        throw new Error(
-          invokeError.message || "Could not delete your account."
-        );
-      }
-
-      await signOutAndClearLocalState({
-        preserveLoginGate: false,
-        removeAccountScopedLocalData: true,
-      }).catch(async () => {
-        console.warn(
-          "Falling back to forced local cleanup after account deletion."
-        );
-        await forceClearDeletedAccountLocalState({
-          accountScopedUserId: account.user?.id ?? null,
-        });
-      });
+      await deleteAccountAndClearLocalState();
     } catch (error) {
       clearNavigationHandoff(NAVIGATION_HANDOFFS.ACCOUNT_DELETION.reason);
       setAccountError(
         error instanceof Error
           ? error.message
-          : "Could not delete your account. Please try again."
+          : "We couldn't delete your account. Please try again."
       );
     } finally {
       setDeletingAccount(false);
@@ -521,11 +477,13 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   signOutCopy: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
   },
   signOutText: {
+    flexShrink: 1,
     fontSize: 16,
     lineHeight: 20,
     fontFamily: typography.fontFamily.body,

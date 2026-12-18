@@ -3,7 +3,7 @@ import {
   internalErrorResponseBody,
   logInternalError,
 } from "../_shared/safe-error-response.js";
-import { catalogueBarcode } from "../_shared/barcode-identity.js";
+import { catalogueBarcode, catalogueBarcodeCandidates } from "../_shared/barcode-identity.js";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { authenticateSupabaseUser } from "../_shared/revenuecat.ts";
 import {
@@ -20,7 +20,7 @@ import {
   SCAN_RESERVATION_TTL_SECONDS,
 } from "../_shared/access-policy.js";
 import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
-import { enqueueProductScoreRefresh } from "../_shared/product-score-refresh.ts";
+import { refreshProductScoreInBackground } from "../_shared/product-score-refresh.ts";
 import { validateScanSupplementPhotosRequest } from "../_shared/scan-supplement-photos-policy.js";
 import {
   assessDoseVerificationRequirement,
@@ -52,8 +52,33 @@ import {
   getLatencyTraceHeaders,
   instrumentEdgeRequest,
 } from "../../../src/lib/latencyTelemetry.js";
+import { aiPermissionResponse, AiPermissionError, requireAiPermission } from "../_shared/ai-privacy.js";
+import { omitPersonalLabelLines, stripLabelPhotoMetadata } from "../_shared/label-photo-privacy.js";
+import { counter, photoCounters, photoRecoveryCounter, qualityCounters } from "../_shared/aggregate-measurement.js";
+import { edgeMeasurement } from "../_shared/edge-measurement.ts";
+import { createProductQualityLoader } from "../_shared/product-quality.js";
+import { type AiUsageMeter, createAiUsageLedger } from "../_shared/ai-usage-ledger.ts";
+import { USAGE_KINDS } from "../_shared/ai-usage.js";
 
 type LatencyTrace = ReturnType<typeof createLatencyTrace>;
+
+// Usage ledger (Phase 1). The meter is bound to each request's latency trace,
+// which every AI helper here already receives, so usage is recorded against
+// the right member without changing any helper. Token counts only: never the
+// photos, prompts or extracted text.
+const aiUsageByTrace = new WeakMap<object, { meter: AiUsageMeter; checkPermission: () => Promise<void> }>();
+
+async function meteredFetch(
+  telemetry: LatencyTrace | undefined,
+  input: string,
+  init: RequestInit,
+  meta: { feature: string; requestedModel?: string; kind?: string },
+) {
+  const usage = telemetry ? aiUsageByTrace.get(telemetry) : undefined;
+  if (!usage) throw new AiPermissionError("ai_permission_required", 403);
+  await usage.checkPermission();
+  return usage.meter.fetch(input, init, meta);
+}
 
 declare const EdgeRuntime:
   | {
@@ -64,7 +89,7 @@ declare const EdgeRuntime:
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-trace-id, x-latency-flow, x-latency-action",
+    "authorization, x-client-info, apikey, content-type, x-suppro-ai-privacy, x-trace-id, x-latency-flow, x-latency-action",
   "Access-Control-Expose-Headers":
     "x-trace-id, x-edge-duration-ms, server-timing",
 };
@@ -375,6 +400,9 @@ const adminSupabase =
   supabaseUrl && supabaseServiceRoleKey
     ? createClient(supabaseUrl, supabaseServiceRoleKey)
     : null;
+// Stage B photo measurement reads a saved product's quality after the
+// response, for participating members only.
+const loadPhotoProductQuality = adminSupabase ? createProductQualityLoader(adminSupabase) : null;
 
 type CurrentProductContext = {
   productId: string;
@@ -1629,12 +1657,16 @@ async function fetchAzureIngredientPanelOcr(
   });
   let analyzeResponse: Response;
   try {
-    analyzeResponse = await fetch(analyzeUrl, {
+    analyzeResponse = await meteredFetch(telemetry, analyzeUrl, {
       method: "POST",
       headers: buildAzureDocumentIntelligenceHeaders(apiKey),
       body: JSON.stringify({
         base64Source,
       }),
+    }, {
+      feature: "photo_ocr",
+      kind: USAGE_KINDS.AZURE_PAGE,
+      requestedModel: AZURE_DOCUMENT_INTELLIGENCE_MODEL,
     });
     finishSubmission?.({
       httpStatus: analyzeResponse.status,
@@ -1753,6 +1785,7 @@ async function tryFetchAzureIngredientPanelOcr(
     return result;
   } catch (error) {
     finish?.({ success: false, error });
+    if (error instanceof AiPermissionError) throw error;
     return null;
   }
 }
@@ -1929,7 +1962,7 @@ function buildUserPrompt({
     ? { existingProductName: currentProduct.productName }
     : null;
   const contextText = JSON.stringify(existingProductContext);
-  const ocrPromptText = ingredientsOcr?.promptText || "";
+  const ocrPromptText = omitPersonalLabelLines(ingredientsOcr?.promptText);
   const instructionText = [
     "Process this supplement label input and return the exact response schema.",
     includesIngredientsImage
@@ -2154,7 +2187,7 @@ async function verifyOpenAiExtractedDoses({
   });
   let response: Response;
   try {
-    response = await fetch("https://api.openai.com/v1/chat/completions", {
+    response = await meteredFetch(telemetry, "https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: buildOpenAiHeaders(openAiApiKey || ""),
       body: JSON.stringify({
@@ -2188,7 +2221,7 @@ async function verifyOpenAiExtractedDoses({
           },
         ],
       }),
-    });
+    }, { feature: "photo_dose_verification", requestedModel: openAiModel });
   } catch (error) {
     finish?.({ resultStatus: "request_failed", success: false, error });
     throw error;
@@ -2671,7 +2704,7 @@ async function fetchOpenAiExtraction({
   });
   let response: Response;
   try {
-    response = await fetch("https://api.openai.com/v1/chat/completions", {
+    response = await meteredFetch(telemetry, "https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: buildOpenAiHeaders(openAiApiKey || ""),
       body: JSON.stringify({
@@ -2692,7 +2725,7 @@ async function fetchOpenAiExtraction({
           },
         ],
       }),
-    });
+    }, { feature: "photo_extraction", requestedModel: openAiModel });
   } catch (error) {
     finishExtraction?.({
       resultStatus: "request_failed",
@@ -4271,6 +4304,16 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: "Method not allowed." }, 405);
       }
 
+      let photoMember: string | undefined;
+      let extractionReturned = false;
+      // Stage B photo measurement (participating members only): whether the
+      // catalogue already had usable data for this barcode, OCR, the outcome
+      // and, for a saved product, the same quality checks as a barcode scan.
+      let photoSession: { whenParticipating: (fn: (signal: AbortSignal) => Promise<unknown>) => Promise<unknown>; deferredCounts: (build: (signal: AbortSignal) => Promise<unknown[]>) => void } | undefined;
+      let photoContext: Promise<unknown> | null = null;
+      let photoOcr: string | null = null;
+      let photoOutcome = "failed";
+      let photoProductId = "";
       let finishCanonicalPersistence:
         | ReturnType<LatencyTrace["start"]>
         | undefined;
@@ -4320,6 +4363,11 @@ Deno.serve(async (req) => {
           return jsonResponse(authenticatedUser.body, authenticatedUser.status);
         }
 
+        const privacyVersion = Number(req.headers.get("x-suppro-ai-privacy"));
+        const checkPermission = () => requireAiPermission(adminSupabase,
+          authenticatedUser.user.id, "photo", privacyVersion);
+        await checkPermission();
+
         const finishEntitlement = telemetry.start(
           "revenuecat_entitlement_check",
           {
@@ -4347,7 +4395,6 @@ Deno.serve(async (req) => {
           return jsonResponse(accountTier.body, accountTier.status);
         }
         const isPremiumMember = accountTier.tier === "premium";
-
         const finishRequestValidation = telemetry.start("request_validation");
         const validatedRequest = validateScanSupplementPhotosRequest(
           await req.text(),
@@ -4361,11 +4408,15 @@ Deno.serve(async (req) => {
           scanSessionId,
           barcode,
           barcodeType,
-          ingredientsImage,
-          productImage,
           requestedProductId,
           scanOperationId,
         } = validatedRequest.value;
+        const ingredientsImage = stripLabelPhotoMetadata(validatedRequest.value.ingredientsImage);
+        const productImage = stripLabelPhotoMetadata(validatedRequest.value.productImage);
+        if (!ingredientsImage || !productImage) {
+          return jsonResponse({ error: "Retake both photos as JPEG images.", code: "invalid_image" }, 422);
+        }
+        aiUsageByTrace.set(telemetry, { meter: createAiUsageLedger({ adminSupabase, memberId: authenticatedUser.user.id }), checkPermission });
         const finishQuota = telemetry.start("quota_check", {
           provider: "supabase",
         });
@@ -4426,7 +4477,7 @@ Deno.serve(async (req) => {
             typeof scanAdmission.result.photo === "object"
           ) {
             // Retry after a dropped response: the stored result, no new work.
-            return jsonResponse(scanAdmission.result.photo);
+            return jsonResponse({ ...scanAdmission.result.photo, rawText: "" });
           }
           // "recover" without a stored photo result means the barcode scan of
           // this product already succeeded: improving it is not another scan.
@@ -4434,7 +4485,7 @@ Deno.serve(async (req) => {
             scanAdmission.action === "proceed" && scanAdmission.metered === true;
           // Adding a product scan-barcode confirmed is missing is free, within
           // a few attempts per recovery. Each attempt is counted before any
-          // OCR or model work.
+          // OCR or model work, and the first uses one of the month's recoveries.
           if (scanAdmission.action === "proceed" && scanAdmission.recovery === true) {
             const attempt = interpretRecoveryAttempt(
               await recordScanRecoveryAttempt(adminSupabase, {
@@ -4449,10 +4500,27 @@ Deno.serve(async (req) => {
           }
         }
 
+        // Count only real attempts after checks, never replays or refused uploads.
+        photoMember = authenticatedUser.user.id;
+        try {
+          photoSession = edgeMeasurement(adminSupabase)?.session(photoMember);
+          // Read before this attempt can save anything; runs alongside OCR.
+          photoContext = photoSession?.whenParticipating(async (signal) => {
+            const candidates = catalogueBarcodeCandidates(catalogueBarcode(barcode, barcodeType), barcodeType);
+            if (!candidates.length) return null;
+            const { data, error } = await adminSupabase.from("supplement_products_master")
+              .select("ingredient_count").in("barcode", candidates).limit(5).abortSignal(signal);
+            if (error) return null;
+            return (data ?? []).some((row: { ingredient_count?: number }) => Number(row?.ingredient_count) > 0)
+              ? "known_product"
+              : "missing_product";
+          }) ?? null;
+        } catch { /* Measurement never affects the photo scan. */ }
         const ingredientsOcr = await tryFetchAzureIngredientPanelOcr(
           ingredientsImage,
           telemetry,
         );
+        photoOcr = !ingredientsOcr ? "unavailable" : trimString(ingredientsOcr.promptText) ? "text" : "none";
         const aiResult = await fetchOpenAiExtraction({
           currentProduct: null,
           ingredientsImage,
@@ -4467,9 +4535,10 @@ Deno.serve(async (req) => {
         );
 
         const offProductName = aiResult.productText.front_label_name || aiResult.naming.product_name || "Scanned supplement";
-        const rawIngredientText = aiResult.productText.ingredient_panel_text || aiResult.productText.raw_text || "";
+
 
         if (!aiResult.classification.is_supplement) {
+          photoOutcome = "not_supplement";
           finishCanonicalPersistence?.({
             resultStatus: "not_supplement",
             success: true,
@@ -4486,7 +4555,7 @@ Deno.serve(async (req) => {
             source: "photo_rescue_not_supplement",
             confidence: aiResult.classification.confidence,
             ingredients: [],
-            rawText: aiResult.productText.raw_text,
+            rawText: "",
             message:
               "We couldn't confirm from those photos that this product is a supplement.",
           });
@@ -4526,6 +4595,7 @@ Deno.serve(async (req) => {
         });
 
         if (!resolvedIngredients.activeRows.length) {
+          photoOutcome = "no_actives";
           finishCanonicalPersistence?.({
             resultStatus: "no_active_ingredients",
             success: false,
@@ -4553,6 +4623,7 @@ Deno.serve(async (req) => {
         }
 
         const activeIngredients = buildMasterActiveIngredients(resolvedIngredients.activeRows);
+        const ingredientSummary = activeIngredients.map((item) => item.name).filter(Boolean).join(", ");
         const personalResult = {
           productId: null,
           displayName,
@@ -4567,7 +4638,7 @@ Deno.serve(async (req) => {
             aiResult.naming.confidence || aiResult.classification.confidence,
           ingredients: activeIngredients,
           servingSizeText: aiResult.extraction.serving_size_text,
-          rawText: aiResult.productText.raw_text,
+          rawText: "",
           unresolvedIngredientCount: resolvedIngredients.unresolvedRows.length,
         };
 
@@ -4583,7 +4654,7 @@ Deno.serve(async (req) => {
         const { data: saved, error: saveError } = await adminSupabase.rpc("persist_scan_catalogue_product", {
           p_barcode: catalogueBarcode(barcode, barcodeType), p_source: "photo", p_name: displayName,
           p_data: {
-            barcodeType, requestedProductId, rows: resolvedIngredients.rows, activeIngredients, ingredientsText: rawIngredientText,
+            barcodeType, requestedProductId, rows: resolvedIngredients.rows, activeIngredients, ingredientsText: ingredientSummary,
             fullName: offProductName, servingSizeText: aiResult.extraction.serving_size_text,
             confidence: aiResult.naming.confidence, attemptId: `photo-v1-${crypto.randomUUID()}`,
             model: openAiModel, promptVersion: EXTRACTION_PROMPT_VERSION,
@@ -4622,9 +4693,23 @@ Deno.serve(async (req) => {
         });
 
         if (productResolution.written) {
+          // Its score doesn't depend on the follow-ups below, so it isn't held
+          // up, or skipped, by them.
+          const finishScoreRefresh = telemetry.start("score_refresh_follow_up", {
+            provider: "supabase",
+          });
+          refreshProductScoreInBackground(
+            {
+              adminSupabase,
+              productId: productResolution.productId,
+              reason: "photo_product_ingredients_persisted",
+            },
+            (outcome) =>
+              finishScoreRefresh({ resultStatus: outcome, success: outcome === "scored" }),
+          );
           try {
             const processedAt = new Date().toISOString();
-            const contentHash = await buildContentHash({ barcode, barcodeType, name: offProductName, ingredients: rawIngredientText });
+            const contentHash = await buildContentHash({ barcode, barcodeType, name: offProductName, ingredients: ingredientSummary });
             const { error: classificationError } = await adminSupabase
               .from(TABLES.classification)
               .upsert(
@@ -4632,7 +4717,7 @@ Deno.serve(async (req) => {
                   product_id: productResolution.productId,
                   barcode,
                   name: offProductName,
-                  ingredients: rawIngredientText,
+                  ingredients: ingredientSummary,
                   content_hash: contentHash,
                   excluded_by_sql: null,
                   exclusion_reason: null,
@@ -4643,7 +4728,7 @@ Deno.serve(async (req) => {
                   supplement_category: aiResult.classification.category,
                   should_extract: aiResult.classification.should_extract,
                   classification_reason: aiResult.classification.reason,
-                  raw_ai_json: aiResult.classification,
+                  raw_ai_json: {},
                   batch_id: null,
                   processed_at: processedAt,
                 },
@@ -4668,8 +4753,8 @@ Deno.serve(async (req) => {
                   extraction_prompt_version: EXTRACTION_PROMPT_VERSION,
                   extraction_status: "succeeded",
                   serving_size_text: aiResult.extraction.serving_size_text,
-                  notes: aiResult.extraction.notes,
-                  raw_ai_json: aiResult.extraction,
+                  notes: null,
+                  raw_ai_json: {},
                   batch_id: null,
                   processed_at: processedAt,
                 },
@@ -4699,8 +4784,8 @@ Deno.serve(async (req) => {
                   form_factor: aiResult.naming.form_factor,
                   flavor: aiResult.naming.flavor,
                   confidence: aiResult.naming.confidence,
-                  notes: aiResult.naming.notes,
-                  raw_ai_json: aiResult.naming,
+                  notes: null,
+                  raw_ai_json: {},
                   processed_at: processedAt,
                 },
                 {
@@ -4710,28 +4795,6 @@ Deno.serve(async (req) => {
 
             if (namingError) {
               throw new Error(`[supabase:${TABLES.naming}] ${namingError.message}`);
-            }
-
-            const finishScoreRefresh = telemetry.start("score_refresh_follow_up", {
-              provider: "supabase",
-            });
-            try {
-              const queuedScoreRefresh = await enqueueProductScoreRefresh({
-                adminSupabase,
-                productId: productResolution.productId,
-                reason: "photo_product_ingredients_persisted",
-              });
-              if (!queuedScoreRefresh) {
-                console.warn("[photo-improvement-follow-up]", {
-                  warning: "score_refresh_enqueue_failed",
-                });
-              }
-              finishScoreRefresh({ success: Boolean(queuedScoreRefresh) });
-            } catch (error) {
-              finishScoreRefresh({ success: false, error });
-              console.warn("[photo-improvement-follow-up]", {
-                warning: "score_refresh_enqueue_failed",
-              });
             }
 
             const finishReviewArtifacts = telemetry.start(
@@ -4795,10 +4858,7 @@ Deno.serve(async (req) => {
             resourceKey: scanResourceKey,
             result: {
               source: "photo",
-              photo: {
-                ...responseBody,
-                rawText: String(responseBody.rawText ?? "").slice(0, 20000),
-              },
+              photo: responseBody,
             },
           });
           const finalizedStatus = String(finalized?.status ?? "");
@@ -4815,9 +4875,16 @@ Deno.serve(async (req) => {
           }
         }
 
+        extractionReturned = activeIngredients.length > 0;
+        photoOutcome = productResolution.productId ? "saved" : "personal_only";
+        photoProductId = productResolution.productId ? String(productResolution.productId) : "";
         return jsonResponse(responseBody);
       } catch (error) {
         finishCanonicalPersistence?.({ success: false, error });
+        if (error instanceof AiPermissionError) {
+          photoMember = undefined;
+          return jsonResponse(aiPermissionResponse(error), error.status);
+        }
         if (error instanceof PhotoVerificationUnresolvedError) {
           return jsonResponse(
             {
@@ -4840,6 +4907,33 @@ Deno.serve(async (req) => {
           }),
           500,
         );
+      } finally {
+        if (photoMember && photoSession) {
+          try {
+            const outcome = photoOutcome;
+            const productId = photoProductId;
+            const ocr = photoOcr;
+            const extracted = extractionReturned;
+            const context = photoContext;
+            photoSession.deferredCounts(async (signal: AbortSignal) => {
+              const cohort = String((await context) ?? "unknown");
+              let quality = null;
+              if (outcome === "saved" && productId && loadPhotoProductQuality) {
+                try {
+                  quality = await loadPhotoProductQuality({ productId, rawIngredients: true, signal });
+                } catch {
+                  quality = null;
+                }
+              }
+              return [
+                counter("photo_extraction", extracted ? "yes" : "no"),
+                ...photoCounters({ context: cohort, ocr, outcome }),
+                photoRecoveryCounter(cohort, outcome, quality, Boolean(quality)),
+                ...(outcome === "saved" ? qualityCounters("photo", cohort, quality, { rawIngredients: true }) : []),
+              ];
+            });
+          } catch { /* A measurement failure must never replace the photo response. */ }
+        }
       }
     },
   );

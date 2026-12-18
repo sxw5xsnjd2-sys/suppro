@@ -1,5 +1,6 @@
 import React from "react";
-import { Alert, Image, StyleSheet, Switch, Text, View } from "react-native";
+import { Alert, Image, StyleSheet, Switch, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";

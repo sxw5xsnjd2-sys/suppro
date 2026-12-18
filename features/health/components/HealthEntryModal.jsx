@@ -1,22 +1,21 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
+import { Pressable, View } from "react-native";
+import { Text, TextInput } from "@/components/common/ui/AppText";
+import { appTheme, colors } from "@/theme";
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Path } from "react-native-svg";
-import { appTheme, colors, typography } from "@/theme";
+  EntrySheet,
+  entrySheetStyles as styles,
+  formatDisplayDate,
+} from "@/features/health/components/EntrySheet";
 import { accentForMetric } from "@/features/health/groupAccents";
 import { useHealthStore } from "@/features/health/store";
 import {
-  APPLE_HEALTH_ENTRY_SOURCE,
+  createManualEntryId,
+  currentTimeKey,
+  getEntryTime,
+  todayDateKey,
+} from "@/features/health/entries";
+import {
   BLOOD_PRESSURE_METRIC_KEY,
   MANUAL_ENTRY_SOURCE,
   TRACKER_TYPES,
@@ -29,17 +28,6 @@ import {
   parseNumericText,
 } from "@/features/health/metricDefinitions";
 
-function todayYYYYMMDD() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function formatDisplayDate(isoDate) {
-  const [year, month, day] = String(isoDate || "").split("-").map(Number);
-  const d = new Date(year || 1970, (month || 1) - 1, day || 1);
-  return d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-}
-
 function humanizeMetricKey(metricKey) {
   if (!metricKey) return "Metric";
   return metricKey
@@ -49,27 +37,12 @@ function humanizeMetricKey(metricKey) {
     .join(" ");
 }
 
-function CloseIcon({ size = 14, color: c = colors.text.primary }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 14 14" fill="none">
-      <Path
-        d="M1 1l12 12M13 1L1 13"
-        stroke={c}
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </Svg>
-  );
-}
-
-export function HealthEntryModal({ visible, metric, onClose }) {
-  const insets = useSafeAreaInsets();
+// Logs a new entry for today, or edits the one named by `entryId`.
+export function HealthEntryModal({ visible, metric, entryId = null, onClose }) {
   const addEntry = useHealthStore((s) => s.addEntry);
+  const updateEntry = useHealthStore((s) => s.updateEntry);
   const entries = useHealthStore((s) => s.entries);
   const metrics = useHealthStore((s) => s.metrics);
-
-  const date = useMemo(() => todayYYYYMMDD(), []);
-  const displayDate = useMemo(() => formatDisplayDate(date), [date]);
 
   const selectedMetric = useMemo(() => {
     if (!metric) return null;
@@ -87,14 +60,6 @@ export function HealthEntryModal({ visible, metric, onClose }) {
 
   const accent = useMemo(() => accentForMetric(selectedMetric ?? {}), [selectedMetric]);
 
-  const existingToday = useMemo(() => {
-    if (!metric) return null;
-    const todays = (entries ?? []).filter(
-      (e) => e.type === metric && e.date === date && e.source !== APPLE_HEALTH_ENTRY_SOURCE
-    );
-    return todays.length ? todays[todays.length - 1] : null;
-  }, [entries, metric, date]);
-
   const [scaleValue, setScaleValue] = useState(5);
   const [numericInput, setNumericInput] = useState("");
   const [bpSystolicInput, setBpSystolicInput] = useState("");
@@ -103,48 +68,47 @@ export function HealthEntryModal({ visible, metric, onClose }) {
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    if (!visible || !selectedMetric) return;
+  // Filled in once each time the sheet opens, so an Apple Health sync or
+  // midnight can't replace what's being typed or move it to another day.
+  const [opened, setOpened] = useState(false);
+  const [date, setDate] = useState(todayDateKey);
+  const [time, setTime] = useState(null);
 
-    if (existingToday) {
-      if (selectedMetric.trackerType === TRACKER_TYPES.TEXT) {
-        setTextInput(typeof existingToday.value === "string" ? existingToday.value : String(existingToday.value ?? ""));
-        setBpSystolicInput(""); setBpDiastolicInput("");
-      } else if (selectedMetric.trackerType === TRACKER_TYPES.SCALE) {
-        const v = normalizeNumericValue(existingToday.value, selectedMetric);
-        setScaleValue(Number.isFinite(v) ? v : Number(defaultEntryValue(selectedMetric) || 5));
-        setBpSystolicInput(""); setBpDiastolicInput("");
-      } else {
-        if (isBloodPressureMetric(selectedMetric)) {
-          const bp = normalizeBloodPressureValue(existingToday.value);
-          setBpSystolicInput(String(bp?.systolic ?? 120));
-          setBpDiastolicInput(String(bp?.diastolic ?? 80));
-          setNumericInput("");
-        } else {
-          const num = Number(existingToday.value);
-          setNumericInput(String(Number.isFinite(num) ? num : defaultEntryValue(selectedMetric) ?? ""));
-          setBpSystolicInput(""); setBpDiastolicInput("");
-        }
-      }
-      setNote(existingToday.note ?? "");
-    } else {
-      const def = defaultEntryValue(selectedMetric);
-      if (selectedMetric.trackerType === TRACKER_TYPES.TEXT) {
-        setTextInput(""); setBpSystolicInput(""); setBpDiastolicInput("");
-      } else if (selectedMetric.trackerType === TRACKER_TYPES.SCALE) {
-        setScaleValue(typeof def === "number" ? def : 5);
-        setBpSystolicInput(""); setBpDiastolicInput("");
-      } else {
-        if (isBloodPressureMetric(selectedMetric)) {
-          setBpSystolicInput(String(def ?? 120)); setBpDiastolicInput("80"); setNumericInput("");
-        } else {
-          setNumericInput(String(def ?? "")); setBpSystolicInput(""); setBpDiastolicInput("");
-        }
-      }
-      setNote("");
+  if (visible !== opened && selectedMetric) {
+    setOpened(visible);
+    if (visible) {
+      const existing = entryId
+        ? (entries ?? []).find((e) => e.id === entryId) ?? null
+        : null;
+      fillFrom(existing);
+      setDate(existing?.date ?? todayDateKey());
+      setTime(existing ? getEntryTime(existing) : currentTimeKey());
     }
+  }
+
+  function fillFrom(existing) {
+    const def = defaultEntryValue(selectedMetric);
+    setTextInput("");
+    setNumericInput("");
+    setBpSystolicInput("");
+    setBpDiastolicInput("");
+    setNote(existing?.note ?? "");
     setError("");
-  }, [visible, existingToday, selectedMetric]);
+
+    if (selectedMetric.trackerType === TRACKER_TYPES.TEXT) {
+      setTextInput(String(existing?.value ?? ""));
+    } else if (selectedMetric.trackerType === TRACKER_TYPES.SCALE) {
+      const v = existing ? normalizeNumericValue(existing.value, selectedMetric) : null;
+      setScaleValue(Number.isFinite(v) ? v : typeof def === "number" ? def : 5);
+    } else if (isBloodPressureMetric(selectedMetric)) {
+      const bp = normalizeBloodPressureValue(existing?.value);
+      setBpSystolicInput(String(bp?.systolic ?? def ?? 120));
+      setBpDiastolicInput(String(bp?.diastolic ?? 80));
+    } else {
+      const num = existing ? Number(existing.value) : NaN;
+      setNumericInput(String(Number.isFinite(num) ? num : def ?? ""));
+    }
+  }
 
   if (!metric || !selectedMetric) return null;
 
@@ -188,391 +152,171 @@ export function HealthEntryModal({ visible, metric, onClose }) {
       value = v;
     }
 
-    addEntry({
-      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      type: metric,
-      value,
-      date,
-      source: MANUAL_ENTRY_SOURCE,
-      note: note.trim() || undefined,
-    });
+    const trimmedNote = note.trim() || undefined;
+    if (entryId) {
+      updateEntry(entryId, { value, note: trimmedNote });
+    } else {
+      addEntry({
+        id: createManualEntryId(),
+        type: metric,
+        value,
+        date,
+        // Saved after midnight: keep the time that belongs to the date shown.
+        time: date === todayDateKey() ? currentTimeKey() : time,
+        source: MANUAL_ENTRY_SOURCE,
+        note: trimmedNote,
+      });
+    }
     onClose();
   };
 
   const label = selectedMetric.label || humanizeMetricKey(metric);
-
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-      >
-        <Pressable
-          accessible={false}
-          style={styles.backdrop}
-          onPress={onClose}
-        />
-
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom + 16, 28) }]}>
-          {/* Handle */}
-          <View style={styles.handle} />
-
-          {/* Header */}
-          <View style={styles.header}>
-            <View style={styles.headerText}>
-              <Text style={styles.metricLabel} numberOfLines={1}>{label}</Text>
-              <Text style={styles.dateLabel}>{displayDate}</Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              onPress={onClose}
-              style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.7 }]}
-              accessibilityLabel="Close"
-            >
-              <CloseIcon />
-            </Pressable>
-          </View>
-
-          <View style={styles.divider} />
-
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={styles.body}
-          >
-            {/* Score picker */}
-            {isScale && (
-              <View style={styles.section}>
-                <View style={styles.scoreHeader}>
-                  <Text style={styles.inputLabel}>Score</Text>
-                  <View style={[styles.scoreBadge, { borderColor: accent.tint }]}>
-                    <Text style={[styles.scoreBadgeText, { color: accent.tint }]}>
-                      {scaleValue} / {selectedMetric.max ?? 10}
-                    </Text>
-                  </View>
-                </View>
-                <View style={styles.scoreGrid}>
-                  {Array.from({ length: (selectedMetric.max ?? 10) - (selectedMetric.min ?? 1) + 1 }, (_, i) => {
-                    const v = (selectedMetric.min ?? 1) + i;
-                    const active = v === scaleValue;
-                    return (
-                      <Pressable
-                        key={v}
-                        onPress={() => { setScaleValue(v); setError(""); }}
-                        style={[
-                          styles.scoreBtn,
-                          active && { backgroundColor: accent.tint, borderColor: accent.tint },
-                        ]}
-                      >
-                        <Text style={[styles.scoreBtnText, active && styles.scoreBtnTextActive]}>
-                          {v}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-                <View style={styles.scoreRangeLabels}>
-                  <Text style={styles.scoreRangeLabel}>{selectedMetric.lowLabel ?? "Low"}</Text>
-                  <Text style={styles.scoreRangeLabel}>{selectedMetric.highLabel ?? "High"}</Text>
-                </View>
-              </View>
-            )}
-
-            {/* Numeric input */}
-            {isNumeric && (
-              <View style={styles.section}>
-                <Text style={styles.inputLabel}>
-                  {selectedMetric.unit ? `Value (${selectedMetric.unit})` : "Value"}
-                </Text>
-                <View style={styles.inputRow}>
-                  <TextInput
-                    value={numericInput}
-                    onChangeText={(v) => { setNumericInput(v); setError(""); }}
-                    placeholder={selectedMetric.placeholder ?? "0"}
-                    placeholderTextColor={colors.text.muted}
-                    style={[styles.input, styles.inputFlex]}
-                    keyboardType="decimal-pad"
-                  />
-                  {selectedMetric.unit ? (
-                    <View style={styles.unitPill}>
-                      <Text style={styles.unitPillText}>{selectedMetric.unit}</Text>
-                    </View>
-                  ) : null}
-                </View>
-              </View>
-            )}
-
-            {/* Blood pressure */}
-            {isBP && (
-              <View style={styles.section}>
-                <Text style={styles.inputLabel}>Blood pressure (mmHg)</Text>
-                <View style={styles.inputRow}>
-                  <TextInput
-                    value={bpSystolicInput}
-                    onChangeText={(v) => { setBpSystolicInput(v); setError(""); }}
-                    placeholder="Systolic"
-                    placeholderTextColor={colors.text.muted}
-                    style={[styles.input, styles.inputFlex]}
-                    keyboardType="decimal-pad"
-                  />
-                  <Text style={styles.bpSlash}>/</Text>
-                  <TextInput
-                    value={bpDiastolicInput}
-                    onChangeText={(v) => { setBpDiastolicInput(v); setError(""); }}
-                    placeholder="Diastolic"
-                    placeholderTextColor={colors.text.muted}
-                    style={[styles.input, styles.inputFlex]}
-                    keyboardType="decimal-pad"
-                  />
-                  <View style={styles.unitPill}>
-                    <Text style={styles.unitPillText}>mmHg</Text>
-                  </View>
-                </View>
-              </View>
-            )}
-
-            {/* Text entry */}
-            {isText && (
-              <View style={styles.section}>
-                <Text style={styles.inputLabel}>Entry</Text>
-                <TextInput
-                  value={textInput}
-                  onChangeText={(v) => { setTextInput(v); setError(""); }}
-                  placeholder={selectedMetric.placeholder ?? "Write your entry…"}
-                  placeholderTextColor={colors.text.muted}
-                  style={[styles.input, styles.textarea]}
-                  multiline
-                />
-              </View>
-            )}
-
-            {/* Note */}
-            <View style={styles.section}>
-              <Text style={styles.inputLabel}>Note (optional)</Text>
-              <TextInput
-                value={note}
-                onChangeText={setNote}
-                placeholder="Add a note…"
-                placeholderTextColor={colors.text.muted}
-                style={[styles.input, styles.noteArea]}
-                multiline
-              />
-            </View>
-
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-            {/* Save */}
-            <Pressable
-              onPress={handleSave}
-              disabled={!canSave}
-              style={({ pressed }) => [
-                styles.saveBtn,
-                { backgroundColor: canSave ? accent.tint : appTheme.colors.surfaceMuted },
-                pressed && { opacity: 0.82 },
-              ]}
-            >
-              <Text style={[styles.saveBtnText, { color: canSave ? "#FFFFFF" : colors.text.muted }]}>
-                {existingToday ? "Update today" : "Save"}
+    <EntrySheet
+      visible={visible}
+      title={label}
+      subtitle={[formatDisplayDate(date), entryId ? time : null].filter(Boolean).join(", ")}
+      onClose={onClose}
+    >
+      {/* Score picker */}
+      {isScale && (
+        <View style={styles.section}>
+          <View style={styles.scoreHeader}>
+            <Text style={styles.inputLabel}>Score</Text>
+            <View style={[styles.scoreBadge, { borderColor: accent.tint }]}>
+              <Text style={[styles.scoreBadgeText, { color: accent.tint }]}>
+                {scaleValue} / {selectedMetric.max ?? 10}
               </Text>
-            </Pressable>
-          </ScrollView>
+            </View>
+          </View>
+          <View style={styles.scoreGrid}>
+            {Array.from({ length: (selectedMetric.max ?? 10) - (selectedMetric.min ?? 1) + 1 }, (_, i) => {
+              const v = (selectedMetric.min ?? 1) + i;
+              const active = v === scaleValue;
+              return (
+                <Pressable
+                  key={v}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${v} out of ${selectedMetric.max ?? 10}`}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => { setScaleValue(v); setError(""); }}
+                  style={[
+                    styles.scoreBtn,
+                    active && { backgroundColor: accent.tint, borderColor: accent.tint },
+                  ]}
+                >
+                  <Text style={[styles.scoreBtnText, active && styles.scoreBtnTextActive]}>
+                    {v}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <View style={styles.scoreRangeLabels}>
+            <Text style={styles.scoreRangeLabel}>{selectedMetric.lowLabel ?? "Low"}</Text>
+            <Text style={styles.scoreRangeLabel}>{selectedMetric.highLabel ?? "High"}</Text>
+          </View>
         </View>
-      </KeyboardAvoidingView>
-    </Modal>
+      )}
+
+      {/* Numeric input */}
+      {isNumeric && (
+        <View style={styles.section}>
+          <Text style={styles.inputLabel}>
+            {selectedMetric.unit ? `Value (${selectedMetric.unit})` : "Value"}
+          </Text>
+          <View style={styles.inputRow}>
+            <TextInput
+              value={numericInput}
+              onChangeText={(v) => { setNumericInput(v); setError(""); }}
+              placeholder={selectedMetric.placeholder ?? "0"}
+              placeholderTextColor={colors.text.muted}
+              style={[styles.input, styles.inputFlex]}
+              keyboardType="decimal-pad"
+            />
+            {selectedMetric.unit ? (
+              <View style={styles.unitPill}>
+                <Text style={styles.unitPillText}>{selectedMetric.unit}</Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      )}
+
+      {/* Blood pressure */}
+      {isBP && (
+        <View style={styles.section}>
+          <Text style={styles.inputLabel}>Blood pressure (mmHg)</Text>
+          <View style={styles.inputRow}>
+            <TextInput
+              value={bpSystolicInput}
+              onChangeText={(v) => { setBpSystolicInput(v); setError(""); }}
+              placeholder="Systolic"
+              placeholderTextColor={colors.text.muted}
+              style={[styles.input, styles.inputFlex]}
+              keyboardType="decimal-pad"
+            />
+            <Text style={styles.bpSlash}>/</Text>
+            <TextInput
+              value={bpDiastolicInput}
+              onChangeText={(v) => { setBpDiastolicInput(v); setError(""); }}
+              placeholder="Diastolic"
+              placeholderTextColor={colors.text.muted}
+              style={[styles.input, styles.inputFlex]}
+              keyboardType="decimal-pad"
+            />
+            <View style={styles.unitPill}>
+              <Text style={styles.unitPillText}>mmHg</Text>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* Text entry */}
+      {isText && (
+        <View style={styles.section}>
+          <Text style={styles.inputLabel}>Entry</Text>
+          <TextInput
+            value={textInput}
+            onChangeText={(v) => { setTextInput(v); setError(""); }}
+            placeholder={selectedMetric.placeholder ?? "Write your entry…"}
+            placeholderTextColor={colors.text.muted}
+            style={[styles.input, styles.textarea]}
+            multiline
+          />
+        </View>
+      )}
+
+      {/* Note */}
+      <View style={styles.section}>
+        <Text style={styles.inputLabel}>Note (optional)</Text>
+        <TextInput
+          value={note}
+          onChangeText={setNote}
+          placeholder="Add a note…"
+          placeholderTextColor={colors.text.muted}
+          style={[styles.input, styles.noteArea]}
+          multiline
+        />
+      </View>
+
+      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+      {/* Save */}
+      <Pressable
+        accessibilityRole="button"
+        onPress={handleSave}
+        disabled={!canSave}
+        style={({ pressed }) => [
+          styles.saveBtn,
+          { backgroundColor: canSave ? accent.tint : appTheme.colors.surfaceMuted },
+          pressed && { opacity: 0.82 },
+        ]}
+      >
+        <Text style={[styles.saveBtnText, { color: canSave ? "#FFFFFF" : colors.text.muted }]}>
+          {entryId ? "Save changes" : "Save"}
+        </Text>
+      </Pressable>
+    </EntrySheet>
   );
 }
-
-const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: "flex-end",
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: appTheme.modal.scrim,
-  },
-  sheet: {
-    backgroundColor: appTheme.colors.surface,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingTop: 12,
-    paddingHorizontal: 20,
-    shadowColor: "#1E2C4A",
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 16,
-    elevation: 16,
-  },
-  handle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: appTheme.colors.borderSubtle,
-    alignSelf: "center",
-    marginBottom: 16,
-  },
-  header: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    marginBottom: 14,
-  },
-  headerText: {
-    flex: 1,
-    marginRight: 12,
-  },
-  metricLabel: {
-    fontFamily: typography.fontFamily.headingBlack,
-    fontSize: 24,
-    color: colors.text.primary,
-    letterSpacing: -0.6,
-    lineHeight: 28,
-  },
-  dateLabel: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 13,
-    color: colors.text.secondary,
-    marginTop: 3,
-  },
-  closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: appTheme.colors.surfaceMuted,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: 2,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: colors.border.subtle,
-    marginBottom: 18,
-  },
-  body: {
-    gap: 18,
-    paddingBottom: 8,
-  },
-  section: {
-    gap: 8,
-  },
-  inputLabel: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 13,
-    color: colors.text.secondary,
-    letterSpacing: -0.1,
-  },
-  scoreHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  scoreBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: 1.5,
-  },
-  scoreBadgeText: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 13,
-  },
-  scoreGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  scoreBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: appTheme.colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  scoreBtnText: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 15,
-    color: colors.text.primary,
-  },
-  scoreBtnTextActive: {
-    color: "#FFFFFF",
-  },
-  scoreRangeLabels: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 2,
-  },
-  scoreRangeLabel: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 11,
-    color: colors.text.muted,
-  },
-  inputRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  inputFlex: {
-    flex: 1,
-  },
-  input: {
-    backgroundColor: appTheme.colors.surfaceMuted,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontFamily: typography.fontFamily.body,
-    fontSize: 15,
-    color: colors.text.primary,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-  },
-  textarea: {
-    minHeight: 100,
-    textAlignVertical: "top",
-    paddingTop: 12,
-  },
-  noteArea: {
-    minHeight: 72,
-    textAlignVertical: "top",
-    paddingTop: 12,
-  },
-  bpSlash: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 18,
-    color: colors.text.muted,
-  },
-  unitPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    borderRadius: 12,
-    backgroundColor: appTheme.colors.surfaceAccent,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    justifyContent: "center",
-  },
-  unitPillText: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 13,
-    color: colors.text.secondary,
-  },
-  errorText: {
-    fontFamily: typography.fontFamily.body,
-    fontSize: 13,
-    color: "#C0392B",
-    marginTop: -6,
-  },
-  saveBtn: {
-    borderRadius: 14,
-    paddingVertical: 15,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: 4,
-  },
-  saveBtnText: {
-    fontFamily: typography.fontFamily.heading,
-    fontSize: 15,
-    letterSpacing: -0.2,
-  },
-});

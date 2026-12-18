@@ -1,0 +1,22 @@
+{
+  "_readme": "Synthetic provider prices for the offline sample report only.",
+  "providers": {
+    "go_upc": {
+      "pricing": "subscription",
+      "currency": "GBP",
+      "monthlyFee": 50,
+      "includedRequests": 1000,
+      "confirmed": false,
+      "note": "Invented plan for this example."
+    },
+    "ean_search": {
+      "pricing": "unknown",
+      "note": "Unknown in this example."
+    },
+    "open_food_facts": {
+      "pricing": "free",
+      "currency": "GBP",
+      "confirmed": true
+    }
+  }
+}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { catalogueBarcodeCandidates } from "../../supabase/functions/_shared/barcode-identity.js";
+import * as masterScanProduct from "../../features/scanner/masterScanProduct.js";
 
 function loadDoseNormalizationModule() {
   const source = readFileSync(
@@ -47,6 +48,8 @@ function loadMasterLookup(masterRows) {
       };
     },
   };
+  // The row choice and product shape come from the shared module that
+  // scan-barcode's "resolve" action also uses.
   const factory = new Function(
     "supabase",
     "logScanTiming",
@@ -54,6 +57,14 @@ function loadMasterLookup(masterRows) {
     "normalizeBarcode",
     "normalizeIngredientDose",
     "catalogueBarcodeCandidates",
+    "buildMasterScanProduct",
+    "extractMasterIngredients",
+    "getIngredientDisplayName",
+    "getSupplementMasterSourceStatusVerbose",
+    "isProvisionalVerificationStatus",
+    "MASTER_SCAN_PRODUCT_COLUMNS",
+    "normalizeVerificationStatus",
+    "selectMasterRowByCandidates",
     `${transformed}\nreturn { fetchSupplementProductsMasterScanProduct };`,
   );
   const module = factory(
@@ -63,6 +74,14 @@ function loadMasterLookup(masterRows) {
     (barcode) => String(barcode).trim().replace(/[\s-]/gu, ""),
     loadDoseNormalizationModule().normalizeIngredientDose,
     catalogueBarcodeCandidates,
+    masterScanProduct.buildMasterScanProduct,
+    masterScanProduct.extractMasterIngredients,
+    masterScanProduct.getMasterIngredientDisplayName,
+    masterScanProduct.getSupplementMasterSourceStatusVerbose,
+    masterScanProduct.isProvisionalMasterVerificationStatus,
+    masterScanProduct.MASTER_SCAN_PRODUCT_COLUMNS,
+    masterScanProduct.normalizeMasterVerificationStatus,
+    masterScanProduct.selectMasterRowByCandidates,
   );
 
   return {

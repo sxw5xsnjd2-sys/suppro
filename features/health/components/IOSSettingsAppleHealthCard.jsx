@@ -1,7 +1,8 @@
 import React from "react";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { PrimaryCard } from "@/components/common/ui";
 import { appTheme } from "@/theme";
 import {

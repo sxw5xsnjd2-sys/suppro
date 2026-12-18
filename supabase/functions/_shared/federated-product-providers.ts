@@ -5,14 +5,15 @@ import {
   scoreMatchedIngredientsForProduct,
 } from "../../../features/supplements/recommendedDoseScoring.js";
 import {
+  CATALOGUE_PAGE_SIZE,
   FEDERATED_SEARCH_CACHE_VERSION,
   MAX_EAN_SEARCH_PAGES,
   MAX_EAN_SEARCH_RESULTS,
   fetchBoundedEanPages,
   mergeFederatedCandidates,
   normalizeFederatedCandidate,
+  getSearchWords,
   normalizeSearchBarcode,
-
 } from "./federated-product-search-policy.js";
 
 const DSLD_BASE_URL = "https://api.ods.od.nih.gov/dsld/v9";
@@ -138,7 +139,7 @@ async function masterRowsToCandidates(adminSupabase: SupabaseClient, rows: any[]
     providerStableId: trimString(row?.product_id),
     canonicalProductId: trimString(row?.product_id),
     name: firstString(row?.display_name, row?.product_id),
-    brand: null,
+    brand: trimString(row?.brand_name) || null,
     barcode: normalizeSearchBarcode(row?.barcode) || null,
     imageUrl: trimString(row?.image_url) || null,
     servingSizeText: trimString(row?.serving_size_text) || null,
@@ -199,24 +200,33 @@ export function createFederatedProductProviders({
   eanSearchToken: string;
 }) {
   return {
-    async master(normalizedQuery: string) {
-      const { data, error } = await adminSupabase
-        .from("supplement_products_master")
-        .select(
-          "product_id, barcode, display_name, serving_size_text, ingredient_count, image_url, verification_status",
-        )
-        .ilike("display_name", `%${normalizedQuery}%`)
-        .limit(12);
+    // Every product whose name and brand hold all the words, then ones
+    // containing the ingredient (see search_catalogue_products). Nothing is
+    // left out for being unverified or missing an image or dose.
+    async master(normalizedQuery: string, offset = 0) {
+      const { data, error } = await adminSupabase.rpc("search_catalogue_products", {
+        p_query: normalizedQuery,
+        p_limit: CATALOGUE_PAGE_SIZE + 1,
+        p_offset: offset,
+      });
       if (error) throw error;
-      return { results: await masterRowsToCandidates(adminSupabase, data ?? []) };
+      const rows = data ?? [];
+      return {
+        results: await masterRowsToCandidates(adminSupabase, rows.slice(0, CATALOGUE_PAGE_SIZE)),
+        hasMore: rows.length > CATALOGUE_PAGE_SIZE,
+      };
     },
 
     async dsldCache(normalizedQuery: string) {
-      const { data, error } = await adminSupabase
+      const words = getSearchWords(normalizedQuery);
+      if (!words.length) return { results: [] };
+      let query = adminSupabase
         .from("dsld_products_cache")
-        .select("dsld_id, product_name, brand_name, barcode_normalized, serving_size, source_url")
-        .ilike("product_name", `%${normalizedQuery}%`)
-        .limit(8);
+        .select("dsld_id, product_name, brand_name, barcode_normalized, serving_size, source_url");
+      for (const word of words) {
+        query = query.or(`product_name.ilike."%${word}%",brand_name.ilike."%${word}%"`);
+      }
+      const { data, error } = await query.order("product_name").order("dsld_id").limit(8);
       if (error) throw error;
       return {
         results: (data ?? []).map((row: any) => ({

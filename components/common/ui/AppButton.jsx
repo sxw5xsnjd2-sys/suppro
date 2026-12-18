@@ -1,5 +1,6 @@
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { LinearGradient } from "expo-linear-gradient";
 import { appTheme, shadows, typography } from "@/theme";
 
@@ -10,6 +11,7 @@ export function AppButton({
   size = "md",
   style,
   textStyle,
+  maxFontSizeMultiplier,
   contentStyle,
   accessibilityLabel,
   ...props
@@ -41,7 +43,14 @@ export function AppButton({
         />
       ) : null}
       <View style={[styles.content, contentStyle]}>
-        {children || <Text style={[styles.text, textVariantStyles[variant], textStyle]}>{label}</Text>}
+        {children || (
+          <Text
+            maxFontSizeMultiplier={maxFontSizeMultiplier}
+            style={[styles.text, textVariantStyles[variant], textStyle]}
+          >
+            {label}
+          </Text>
+        )}
       </View>
     </Pressable>
   );
@@ -49,6 +58,7 @@ export function AppButton({
 
 const styles = StyleSheet.create({
   base: {
+    maxWidth: "100%",
     minHeight: 44,
     minWidth: 44,
     borderRadius: 999,
@@ -72,6 +82,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: typography.fontFamily.headingSemiBold,
     color: appTheme.colors.textStrong,
+    textAlign: "center",
   },
 });
 

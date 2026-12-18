@@ -67,11 +67,11 @@ test("nothing about the summary is read, fetched or worked out outside the Premi
 test("a cached summary is only shown to the account it was made for", () => {
   assert.match(
     premiumSummary,
-    /cached &&\s*accountId &&\s*cached\.accountId === accountId &&\s*cached\.generatedForDate === today/u,
+    /cached &&\s*accountId &&\s*cached\.accountId === accountId &&\s*cached\.privacyVersion === AI_PRIVACY_VERSION &&\s*cached\.generatedForDate === today/u,
   );
   assert.equal(premiumSummary.match(/accountId,\s*generatedForDate: today,/gu)?.length, 2);
   assert.match(home, /accountId: typeof parsed\.accountId === "string" \? parsed\.accountId : null,/u);
-  assert.match(premiumSummary, /\}, \[accountId, aiFallbackSummary, aiSummaryInput, isFocused, today\]\);/u);
+  assert.match(premiumSummary, /\}, \[accountId, aiSummaryInput, isFocused, privacyRevision, today\]\);/u);
   // Signing out still clears the cache.
   assert.match(read("src/lib/localDataCleanup.js"), /AI_SUMMARY_CACHE_STORAGE_KEY,\s*RECENT_SUPPLEMENT_SEARCHES_STORAGE_KEY,/u);
 });

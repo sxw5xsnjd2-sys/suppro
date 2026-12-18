@@ -492,3 +492,51 @@ test("builds deduplicated reference items with benefit metadata", () => {
     },
   ]);
 });
+
+const SECTION_FIELDS = ["what_is_it", "how_to_use", "why_use_it", "risks_and_interactions"];
+
+test("ingredients that share wording each keep their own entry in every section", () => {
+  const shared = Object.fromEntries(
+    SECTION_FIELDS.map((field) => [field, "Speak to a pharmacist if you take other medicines."]),
+  );
+  const matches = [
+    { catalogId: "vitamin-c", ingredientName: "Vitamin C" },
+    { catalogId: "zinc", ingredientName: "Zinc" },
+  ];
+  const payload = loadBuildLinkedSupplementPayload(matches)({
+    name: "Zinc + Vitamin C",
+    matchedIngredients: matches,
+    supplementsByCatalogId: new Map([
+      ["vitamin-c", { name: "Vitamin C", ...shared }],
+      ["zinc", { name: "Zinc", ...shared }],
+    ]),
+  });
+
+  for (const field of SECTION_FIELDS) {
+    assert.equal(
+      payload[field],
+      "Vitamin C\nSpeak to a pharmacist if you take other medicines.\n\n" +
+        "Zinc\nSpeak to a pharmacist if you take other medicines.",
+      field,
+    );
+  }
+});
+
+test("the same ingredient listed twice has one entry, and one without details has none", () => {
+  const matches = [
+    { catalogId: "magnesium", ingredientRaw: "Magnesium citrate" },
+    { catalogId: "magnesium", ingredientRaw: "Magnesium oxide" },
+    { catalogId: "zinc", ingredientRaw: "Zinc" },
+  ];
+  const payload = loadBuildLinkedSupplementPayload(matches)({
+    name: "Magnesium blend",
+    matchedIngredients: matches,
+    supplementsByCatalogId: new Map([
+      ["magnesium", { name: "Magnesium", what_is_it: "A mineral." }],
+      ["zinc", { name: "Zinc", what_is_it: "  " }],
+    ]),
+  });
+
+  assert.equal(payload.what_is_it, "Magnesium\nA mineral.");
+  assert.equal(payload.risks_and_interactions, null);
+});

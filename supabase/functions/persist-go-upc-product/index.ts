@@ -1,17 +1,20 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { catalogueBarcode } from "../_shared/barcode-identity.js";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { enqueueProductScoreRefresh } from "../_shared/product-score-refresh.ts";
-import { canonicalizeBarcodeType, isValidBarcode, normalizeBarcode as normalizeBarcodeValue, lookupOpenFoodFacts } from "../_shared/barcode-providers.js";
+import { refreshProductScoreInBackground } from "../_shared/product-score-refresh.ts";
+import { canonicalizeBarcodeType, isRetailBarcodeType, isValidBarcode, normalizeBarcode as normalizeBarcodeValue, lookupOpenFoodFacts } from "../_shared/barcode-providers.js";
 import {
   createAiEnrichmentGate,
+  PERSIST_CALLERS,
   createPersistRequestAuthorizer,
   fetchDsldLabel,
   readPersistSecurityConfig,
 } from "../_shared/persist-product-policy.js";
 import { enforceEdgeFunctionQuota } from "../_shared/quota.ts";
+import { createGuardedLabelFetcher, createSupabaseDsldGuard } from "../_shared/dsld-guard.js";
 import { authenticateSupabaseUser } from "../_shared/revenuecat.ts";
 import { internalErrorResponseBody, logInternalError } from "../_shared/safe-error-response.js";
+import { createAiUsageLedger } from "../_shared/ai-usage-ledger.ts";
 import {
   createLatencyTrace,
   instrumentEdgeRequest,
@@ -52,8 +55,17 @@ const authorizePersistRequest = createPersistRequestAuthorizer({
   authenticateUser: (authHeader: string) =>
     authenticateSupabaseUser({ adminSupabase, authHeader }),
   enforceQuota,
-  fetchDsldLabel: (labelId: string) =>
-    fetchDsldLabel({ labelId, fetchImpl: fetch }),
+  // NIH re-check of a member's DSLD save, inside scan-barcode's shared NIH
+  // budget and circuit breaker (_shared/dsld-guard.js).
+  fetchDsldLabel: createGuardedLabelFetcher({
+    guard: createSupabaseDsldGuard({
+      adminSupabase,
+      enforceEdgeFunctionQuota: null,
+      env: (name: string) => Deno.env.get(name),
+    }).guard,
+    fetchLabel: fetchDsldLabel,
+    fetchImpl: fetch,
+  }),
   lookupOpenFoodFacts: (barcode: string, barcodeType: string) =>
     lookupOpenFoodFacts({ barcode, barcodeType, fetchImpl: fetch }),
   config: persistSecurityConfig,
@@ -401,11 +413,13 @@ function getBodyByteLength(value: string) {
 }
 
 async function enrichIngredientsWithOpenAI({
+  memberId,
   barcode,
   productName,
   brand,
   telemetry,
 }: {
+  memberId: string;
   barcode: string;
   productName: string;
   brand: string;
@@ -456,7 +470,9 @@ async function enrichIngredientsWithOpenAI({
     );
 
     try {
-      const response = await fetch("https://api.openai.com/v1/responses", {
+      // Usage ledger (Phase 1): tokens and web-search calls, not the text.
+      const aiUsage = createAiUsageLedger({ adminSupabase, memberId });
+      const response = await aiUsage.fetch("https://api.openai.com/v1/responses", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${openAiApiKey}`,
@@ -467,7 +483,7 @@ async function enrichIngredientsWithOpenAI({
           ...requestBodyBase,
           tools: [{ type: toolType }],
         }),
-      });
+      }, { feature: "product_enrichment", requestedModel: OPENAI_MODEL });
 
       if (!response.ok) {
         console.error("[go-upc-persist] ingredient research failed", { status: response.status });
@@ -641,11 +657,15 @@ Deno.serve(async (request) => {
   // Paid AI research only when switched on and within limits; otherwise the
   // product is saved without ingredients and the app offers label photos.
   if (
+    authorization.callerKind === PERSIST_CALLERS.INTERNAL &&
+    isRetailBarcodeType(barcodeType) &&
+    Deno.env.get("PERSIST_AI_PUBLIC_CATALOGUE_APPROVED") === "true" &&
     isProvisionalSource &&
     !ingredientsText &&
     (await allowAiEnrichment({ userId: authorization.userId, barcode: storageBarcode, barcodeType }))
   ) {
     ingredientsText = await enrichIngredientsWithOpenAI({
+      memberId: authorization.userId,
       barcode,
       productName,
       brand,
@@ -696,11 +716,7 @@ Deno.serve(async (request) => {
     if (error || !saved?.master) throw new Error("catalogue_save_failed");
     const master = saved.master;
     if (saved.written) {
-      try {
-        await enqueueProductScoreRefresh({ adminSupabase, productId: saved.productId, reason: "external_product_canonicalized" });
-      } catch {
-        logInternalError(console, "[go-upc-persist] score refresh unavailable");
-      }
+      refreshProductScoreInBackground({ adminSupabase, productId: saved.productId, reason: "external_product_canonicalized" });
     }
     finishPersistence({ success: true, ingredientCount: master.ingredient_count });
     return jsonResponse({

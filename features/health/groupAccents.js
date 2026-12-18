@@ -11,6 +11,11 @@ export const GROUP_ACCENTS = {
   Measurements: { tint: "#3B4677", soft: "#E8EAF5" },
 };
 
+// Naps, stacked on the night's sleep (Recovery's indigo) in the sleep chart.
+// Amber is its opposite: the two stay apart for colour-blind members too, and
+// both stand out from the white card.
+export const NAP_TINT = "#C77F1A";
+
 export function accentForMetric(metric) {
   return GROUP_ACCENTS[metric?.group] ?? GROUP_ACCENTS.Measurements;
 }

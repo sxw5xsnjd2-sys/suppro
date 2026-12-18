@@ -1,5 +1,7 @@
 import React, { useMemo } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import Svg, {
   Circle,
   Defs,
@@ -14,7 +16,9 @@ import {
   BLOOD_PRESSURE_METRIC_KEY,
   INPUT_ARCHETYPES,
   normalizeBloodPressureValue,
+  splitHours,
 } from "@/features/health/metricDefinitions";
+import { getCalculationEntries } from "@/features/health/entries";
 import { accentForMetric } from "@/features/health/groupAccents";
 import { MetricGlyph } from "./MetricGlyph";
 import { InlineScoreSlider } from "./InlineScoreSlider";
@@ -146,13 +150,12 @@ function isScaleArchetype(metric) {
 function getDurationParts(rawValue) {
   const value = Number(rawValue);
   if (!Number.isFinite(value)) return { hours: "—", unit: "hr" };
-  const hours = Math.floor(value);
-  const minutes = Math.round((value - hours) * 60);
+  const { hours, minutes } = splitHours(value);
   return { hours: String(hours), unit: minutes ? `hr ${minutes}min` : "hr" };
 }
 
 function getSeriesValues(entries, metric) {
-  return (entries ?? [])
+  return getCalculationEntries(metric, entries)
     .slice(-7)
     .map((e) => {
       if (metric.key === BLOOD_PRESSURE_METRIC_KEY) {
@@ -181,6 +184,7 @@ function formatTimestamp(entry) {
 // ─── FullMetricCard ───────────────────────────────────────────────────────────
 
 export function FullMetricCard({ metric, todayEntry, entries = [], onPress }) {
+  const largeText = useLargeText();
   const accent = accentForMetric(metric);
   const displayEntry = todayEntry ?? entries[entries.length - 1] ?? null;
   const raw = displayEntry?.value ?? metric.defaultValue;
@@ -221,12 +225,12 @@ export function FullMetricCard({ metric, todayEntry, entries = [], onPress }) {
       <View style={styles.cardHeader}>
         <View style={styles.cardHeaderLeft}>
           <MetricIconCircle metric={metric} accent={accent} />
-          <Text style={styles.cardLabel} numberOfLines={1}>
+          <Text style={styles.cardLabel} numberOfLines={largeText ? undefined : 1}>
             {metric.shortLabel || metric.label}
           </Text>
         </View>
         <View style={styles.cardHeaderRight}>
-          {timeLabel ? (
+          {timeLabel && !largeText ? (
             <Text style={styles.cardTime}>{timeLabel}</Text>
           ) : null}
           <ChevronRight size={12} />
@@ -234,10 +238,13 @@ export function FullMetricCard({ metric, todayEntry, entries = [], onPress }) {
       </View>
 
       {/* Body row */}
-      <View style={styles.cardBody}>
-        <View style={styles.cardBodyLeft}>
+      <View style={[styles.cardBody, largeText && styles.stackedBody]}>
+        <View style={largeText ? undefined : styles.cardBodyLeft}>
           <Text style={styles.sublabel}>{sublabel}</Text>
-          <View style={styles.valueRow}>
+          {timeLabel && largeText ? (
+            <Text style={styles.cardTime}>{timeLabel}</Text>
+          ) : null}
+          <View style={[styles.valueRow, largeText && styles.wrappedRow]}>
             <Text style={styles.bigNumber}>{primaryValue}</Text>
             <Text style={styles.unitText}>{primaryUnit}</Text>
           </View>
@@ -258,12 +265,13 @@ export function FullMetricCard({ metric, todayEntry, entries = [], onPress }) {
 // ─── HalfMetricCard ───────────────────────────────────────────────────────────
 
 export function HalfMetricCard({ metric, entries = [], value, onValueChange, onPress }) {
+  const largeText = useLargeText();
   const accent = accentForMetric(metric);
   const displayValue = value ?? metric.defaultValue ?? metric.min ?? 0;
   const series = useMemo(() => getSeriesValues(entries, metric), [entries, metric]);
 
   return (
-    <PrimaryCard style={styles.halfCard}>
+    <PrimaryCard style={[styles.halfCard, largeText && styles.ownLine]}>
       {/* Tappable header area */}
       <Pressable
         accessibilityRole="button"
@@ -276,14 +284,14 @@ export function HalfMetricCard({ metric, entries = [], value, onValueChange, onP
         <View style={styles.halfHeader}>
           <View style={styles.cardHeaderLeft}>
             <MetricIconCircle metric={metric} accent={accent} size={26} glyphSize={13} />
-            <Text style={styles.halfLabel} numberOfLines={1}>
+            <Text style={styles.halfLabel} numberOfLines={largeText ? undefined : 1}>
               {metric.shortLabel || metric.label}
             </Text>
           </View>
           <ChevronRight size={11} />
         </View>
 
-        <View style={styles.halfBody}>
+        <View style={[styles.halfBody, largeText && styles.wrappedRow]}>
           <View style={styles.halfValueRow}>
             <Text style={styles.halfBigNumber}>{displayValue}</Text>
             <Text style={styles.halfUnit}>/{metric.max ?? 10}</Text>
@@ -314,12 +322,18 @@ export function HalfMetricCard({ metric, entries = [], value, onValueChange, onP
 // ─── Add Metric placeholder ───────────────────────────────────────────────────
 
 export function AddMetricPlaceholder({ onPress }) {
+  const largeText = useLargeText();
+
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Add health metric"
       onPress={onPress}
-      style={({ pressed }) => [styles.addPlaceholder, pressed && styles.addPlaceholderPressed]}
+      style={({ pressed }) => [
+        styles.addPlaceholder,
+        largeText && styles.ownLine,
+        pressed && styles.addPlaceholderPressed,
+      ]}
     >
       <View style={styles.addIconCircle}>
         <Text style={styles.addPlus}>+</Text>
@@ -381,6 +395,17 @@ const styles = StyleSheet.create({
   cardBodyLeft: {
     flex: 1,
     minWidth: 0,
+  },
+  // At large text sizes the chart moves under the number.
+  stackedBody: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+  },
+  wrappedRow: {
+    flexWrap: "wrap",
+  },
+  ownLine: {
+    flex: undefined,
   },
   sublabel: {
     fontFamily: typography.fontFamily.heading,

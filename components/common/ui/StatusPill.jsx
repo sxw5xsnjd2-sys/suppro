@@ -1,5 +1,6 @@
 import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { LinearGradient } from "expo-linear-gradient";
 import { appTheme, typography } from "@/theme";
 
@@ -16,7 +17,7 @@ export function StatusPill({
         locations={[0.30985, 0.47574, 0.63187, 0.7392, 0.81727]}
         start={{ x: 0, y: 0.5 }}
         end={{ x: 1, y: 0.5 }}
-        style={[styles.base, styles.highlightBase, style]}
+        style={[styles.base, style]}
       >
         <Text style={[styles.label, textToneStyles[tone], textStyle]}>{label}</Text>
       </LinearGradient>
@@ -35,17 +36,21 @@ const styles = StyleSheet.create({
     alignSelf: "flex-start",
     minHeight: 24,
     paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 999,
+    alignItems: "center",
     justifyContent: "center",
-  },
-  highlightBase: {
-    paddingVertical: 0,
   },
   label: {
     fontSize: 12,
     fontFamily: typography.fontFamily.heading,
-    lineHeight: 22,
+    // Close to the letters' own height: iOS puts spare line height above the
+    // text, which left the label sitting low in the badge.
+    lineHeight: 16,
     letterSpacing: -0.43,
+    textAlign: "center",
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
 });
 

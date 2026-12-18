@@ -5,10 +5,11 @@ import {
   Image,
   Pressable,
   StyleSheet,
-  Text,
   View,
   useWindowDimensions,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { AppButton, AppHeader } from "@/components/common/ui";
 import { appTheme, typography } from "@/theme";
 import { useSupplementsStore } from "@/features/supplements/store";
@@ -18,7 +19,8 @@ import SupproLogoDark from "@/assets/images/suppro-logo-dark.png";
 const PAGE_SIDE_PADDING = appTheme.screen.sidePadding;
 const PILL_HEIGHT = appTheme.header.progressPillHeight;
 const DATE_ITEM_GAP = 10;
-const DATE_ITEM_SPAN = appTheme.header.dayItemWidth + DATE_ITEM_GAP;
+// The days keep their shape up to twice their size; each gets wider to match.
+const LARGEST_DAY_SCALE = 2;
 
 const toLocalISODate = (date) => {
   const year = date.getFullYear();
@@ -117,7 +119,12 @@ function ProgressPill({ active, progress }) {
 }
 
 export function HomeHeader({ onLayout }) {
-  const { width } = useWindowDimensions();
+  const { width, fontScale = 1 } = useWindowDimensions();
+  const largeText = useLargeText();
+  const dayItemWidth = largeText
+    ? Math.round(appTheme.header.dayItemWidth * Math.min(fontScale, LARGEST_DAY_SCALE))
+    : appTheme.header.dayItemWidth;
+  const dateItemSpan = dayItemWidth + DATE_ITEM_GAP;
   const selectedDate = useSupplementsStore((state) => state.selectedDate);
   const setSelectedDate = useSupplementsStore((state) => state.setSelectedDate);
   const supplements = useSupplementsStore((state) => state.supplements);
@@ -145,7 +152,7 @@ export function HomeHeader({ onLayout }) {
   const listWidth = Math.max(width - PAGE_SIDE_PADDING * 2, 1);
   const listSideInset = Math.max(
     0,
-    (listWidth - appTheme.header.dayItemWidth) / 2
+    (listWidth - dayItemWidth) / 2
   );
   const selectedDateIndex = useMemo(
     () => Math.max(weekDates.indexOf(selectedDate || today), 0),
@@ -181,15 +188,15 @@ export function HomeHeader({ onLayout }) {
     if (!weekDates.length) return;
     requestAnimationFrame(() => {
       listRef.current?.scrollToOffset({
-        offset: DATE_ITEM_SPAN * selectedDateIndex,
+        offset: dateItemSpan * selectedDateIndex,
         animated: true,
       });
     });
-  }, [selectedDateIndex, weekDates.length]);
+  }, [dateItemSpan, selectedDateIndex, weekDates.length]);
 
   const scrollToDateIndex = (index, animated = true) => {
     listRef.current?.scrollToOffset({
-      offset: DATE_ITEM_SPAN * index,
+      offset: dateItemSpan * index,
       animated,
     });
   };
@@ -228,11 +235,11 @@ export function HomeHeader({ onLayout }) {
             data={weekDates}
             keyExtractor={(item) => item}
             showsHorizontalScrollIndicator={false}
-            snapToInterval={DATE_ITEM_SPAN}
+            snapToInterval={dateItemSpan}
             decelerationRate="fast"
             getItemLayout={(_, index) => ({
-              length: DATE_ITEM_SPAN,
-              offset: DATE_ITEM_SPAN * index,
+              length: dateItemSpan,
+              offset: dateItemSpan * index,
               index,
             })}
             contentContainerStyle={[
@@ -246,9 +253,10 @@ export function HomeHeader({ onLayout }) {
                 <Pressable
                   key={date}
                   onPress={() => setSelectedDate(date)}
-                  style={styles.dayItem}
+                  style={[styles.dayItem, { width: dayItemWidth }]}
                 >
                   <Text
+                    maxFontSizeMultiplier={LARGEST_DAY_SCALE}
                     style={[
                       styles.dayLabel,
                       active && styles.dayLabelActive,
@@ -263,6 +271,7 @@ export function HomeHeader({ onLayout }) {
                     ]}
                   >
                     <Text
+                      maxFontSizeMultiplier={LARGEST_DAY_SCALE}
                       style={[
                         styles.dayNumber,
                         active && styles.dayNumberActive,
@@ -326,7 +335,6 @@ const styles = StyleSheet.create({
     width: DATE_ITEM_GAP,
   },
   dayItem: {
-    width: appTheme.header.dayItemWidth,
     alignItems: "center",
   },
   dayLabel: {

@@ -446,20 +446,7 @@ test("account deletion removes every stored photo before the profile", async () 
   assert.equal(count, 3);
   assert.deepEqual(removed, [path(OBJECT_1), path(OBJECT_2), path(OBJECT_3)]);
   assert.equal(await avatar.removeProfileAvatarFolder({ publicId: "../", storage: {} }), 0);
-
-  const source = readFileSync(
-    new URL("../../supabase/functions/delete-account/index.ts", import.meta.url),
-    "utf8"
-  );
-  const stateCall = source.indexOf('rpc("stacks_profile_avatar_state"');
-  const folderRemoval = source.indexOf("removeProfileAvatarFolder({");
-  const profileDelete = source.indexOf('.from("profiles")');
-  assert.ok(stateCall > 0 && folderRemoval > stateCall && profileDelete > folderRemoval);
-  assert.match(
-    source.slice(folderRemoval, profileDelete),
-    /catch \{[\s\S]*?return errorResponse\(\s*"delete_failed"/u,
-    "deletion stops (and can be retried) if photos can't be removed"
-  );
+  // delete-account removes the folder before the account: accountDeletion.test.mjs.
 });
 
 /* ---------- Discovery: photos follow the existing checks ---------- */

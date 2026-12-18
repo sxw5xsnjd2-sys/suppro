@@ -172,6 +172,7 @@ export function grantScanRecovery(adminSupabase: any, {
   });
 }
 
+// The first attempt for a product uses one of the month's recoveries.
 export function recordScanRecoveryAttempt(adminSupabase: any, {
   userId,
   operationId,
@@ -186,6 +187,7 @@ export function recordScanRecoveryAttempt(adminSupabase: any, {
     p_operation_id: operationId,
     p_resource_key: resourceKey,
     p_max_attempts: SCAN_RECOVERY_MAX_ATTEMPTS,
+    p_monthly_limit: SCAN_RECOVERY_MONTHLY_LIMIT,
   });
 }
 

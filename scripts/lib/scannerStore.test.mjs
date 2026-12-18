@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import {
+  buildDsldSecondaryProduct,
+  enrichDsldProductWithGoUpcCosmetics,
+} from "../../features/scanner/dsldScanProduct.js";
+import { buildMasterScanProduct } from "../../features/scanner/masterScanProduct.js";
+import { shouldUseStructuredScanIngredients } from "../../features/scanner/scanIngredients.js";
 
 function createTestStore(initializer) {
   let state;
@@ -77,6 +83,11 @@ function loadScannerStoreModule(overrides = {}) {
     "releaseBarcodeScan",
     "requestScanRecovery",
     "isScanQuotaExceededFailure",
+    "resolveBarcodeScan",
+    "buildMasterScanProduct",
+    "buildDsldSecondaryProduct",
+    "enrichDsldProductWithGoUpcCosmetics",
+    "shouldUseStructuredScanIngredients",
     `${transformed}
 return { useScannerStore };`
   );
@@ -217,7 +228,14 @@ return { useScannerStore };`
     overrides.releaseBarcodeScan ?? (async () => null),
     overrides.requestScanRecovery ?? (async () => "recovery"),
     overrides.isScanQuotaExceededFailure ??
-      ((error) => error?.code === "scan_quota_exceeded")
+      ((error) => error?.code === "scan_quota_exceeded"),
+    // Default: a server that predates "resolve", so the tests above exercise
+    // the legacy flow older servers still get. Stage B tests pass their own.
+    overrides.resolveBarcodeScan ?? (async () => ({ unsupported: true })),
+    overrides.buildMasterScanProduct ?? buildMasterScanProduct,
+    overrides.buildDsldSecondaryProduct ?? buildDsldSecondaryProduct,
+    overrides.enrichDsldProductWithGoUpcCosmetics ?? enrichDsldProductWithGoUpcCosmetics,
+    overrides.shouldUseStructuredScanIngredients ?? shouldUseStructuredScanIngredients
   );
 }
 
@@ -2279,4 +2297,275 @@ test("at the monthly limit the photo addition is refused before any photos are s
   assert.equal(state.photoRescueStatus, "error");
   assert.match(state.photoRescueError?.message ?? "", /didn't use one of your free scans/u);
   assert.deepEqual(state.recovery, LIMIT_REACHED);
+});
+
+/* ---------- Stage B: the server resolves the scan ---------- */
+// The legacy steps must not run when the server answers "resolve".
+function legacyTripwires(calls) {
+  return {
+    beginBarcodeScan: async () => {
+      calls.push("begin");
+      return { status: "reserved" };
+    },
+    fetchLocalBarcodeScanProduct: async () => {
+      calls.push("master");
+      return null;
+    },
+    maybeFetchDsldScanMatch: async () => {
+      calls.push("dsld");
+      return { checked: true, cacheHit: false, confidence: null, dsldMatch: null };
+    },
+    lookupBarcodeProviders: async () => {
+      calls.push("lookup");
+      return null;
+    },
+    persistDsldProduct: async () => {
+      calls.push("persist_dsld");
+      return null;
+    },
+    completeBarcodeScan: async () => {
+      calls.push("complete");
+      return { status: "succeeded" };
+    },
+  };
+}
+
+const MASTER_ROW = {
+  product_id: "prod_master",
+  barcode: "0123456789012",
+  display_name: "Master Magnesium",
+  active_ingredients_json: [{ name: "Magnesium", dosageValue: "200", dosageUnit: "mg" }],
+  serving_size_text: "1 capsule",
+  image_url: "https://img.example/master.png",
+  verification_status: "verified",
+  photo_improvement_revision: 2,
+  ingredient_count: 1,
+};
+
+test("Stage B: one resolve request replaces begin, catalogue, DSLD, lookup and complete", async () => {
+  const calls = [];
+  const resolveCalls = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    ...legacyTripwires(calls),
+    createScanOperationId: () => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    resolveBarcodeScan: async (args) => {
+      resolveCalls.push(args);
+      return { status: "found", source: "catalog", catalogMatch: true, master: MASTER_ROW, scan: "succeeded" };
+    },
+    extractIngredientCandidatesFromList: (ingredients) => ingredients,
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  const state = useScannerStore.getState();
+  assert.equal(state.status, "success");
+  assert.equal(state.product.productId, "prod_master");
+  assert.equal(state.product.scanDataSource, "supplement_products_master");
+  assert.equal(state.photoRescueRevision, 2);
+  assert.deepEqual(resolveCalls, [{
+    operationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    barcode: "0123456789012",
+    barcodeType: "ean13",
+  }]);
+  assert.deepEqual(calls, [], "no legacy request and no second charge");
+});
+
+test("Stage B: a DSLD match uses the server's image and saved record without re-fetching or re-saving", async () => {
+  const calls = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    ...legacyTripwires(calls),
+    resolveBarcodeScan: async () => ({
+      status: "found",
+      source: "dsld",
+      scan: "succeeded",
+      dsld: {
+        checked: true,
+        cacheHit: false,
+        confidence: "high",
+        match: {
+          source: "dsld",
+          dsld_id: "1234",
+          product_name: "DSLD Zinc",
+          brand_name: "Brand",
+          active_ingredients_with_disclosed_dose: [{ ingredient_name: "Zinc", amount: 15, unit: "mg" }],
+        },
+      },
+      image: { imageUrl: "https://img.example/zinc.png", imageSourceUrl: "https://img.example/zinc.png", imageProvider: "go_upc" },
+      persisted: { productId: "dsld-product", verificationStatus: "dsld_verified" },
+    }),
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  const state = useScannerStore.getState();
+  assert.equal(state.status, "success");
+  assert.equal(state.extractionSource, "dsld");
+  assert.equal(state.product.productId, "dsld-product");
+  assert.equal(state.product.verificationStatus, "dsld_verified");
+  assert.equal(state.product.imageUrl, "https://img.example/zinc.png");
+  assert.equal(state.product.sourceDecision.dsld_checked, true);
+  assert.equal(state.product.sourceDecision.dsld_confidence, "high");
+  assert.deepEqual(calls, []);
+});
+
+test("Stage B: a provider product keeps its catalogue record, incomplete flag and OFF image fallback", async () => {
+  const calls = [];
+  const imageRequests = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    ...legacyTripwires(calls),
+    resolveBarcodeScan: async () => ({
+      status: "found",
+      source: "provider",
+      provider: "open_food_facts",
+      scan: "succeeded",
+      product: {
+        scanDataSource: "open_food_facts",
+        productName: "OFF Vitamin D",
+        ingredientsText: "Vitamin D3 25 mcg",
+      },
+      persisted: { productId: "off-product", displayName: "OFF Vitamin D" },
+    }),
+    enrichProductImageIfNeeded: async (product) => {
+      imageRequests.push(product.product_id);
+      return { status: "found", imageUrl: "https://img.example/d.png" };
+    },
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  const state = useScannerStore.getState();
+  assert.equal(state.status, "success");
+  assert.equal(state.product.productId, "off-product");
+  assert.equal(state.product.hasIncompleteDetails, true);
+  assert.equal(state.product.imageUrl, "https://img.example/d.png");
+  assert.deepEqual(imageRequests, ["off-product"]);
+  assert.equal(state.product.sourceDecision.off_found, true);
+  assert.deepEqual(calls, [], "the server already counted the scan");
+});
+
+test("Stage B: a confirmed miss keeps the held scan for photos and the server's recovery answer", async () => {
+  const calls = [];
+  const released = [];
+  const asked = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    ...legacyTripwires(calls),
+    createScanOperationId: () => "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    resolveBarcodeScan: async () => ({ status: "not_found", scan: "recovery", recovery: "recovery" }),
+    requestScanRecovery: async (args) => {
+      asked.push(args.operationId);
+      return { status: "recovery", recoveries: null };
+    },
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const state = useScannerStore.getState();
+  assert.equal(state.status, "not_found");
+  assert.equal(state.scanOperationId, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+  assert.deepEqual(released, []);
+  assert.deepEqual(asked, ["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]);
+  assert.deepEqual(state.recovery, { status: "recovery", recoveries: null });
+  assert.deepEqual(calls, []);
+});
+
+test("Stage B: an outage is an error that returns the held scan, never 'not found'", async () => {
+  const calls = [];
+  const released = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    ...legacyTripwires(calls),
+    createScanOperationId: () => "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    resolveBarcodeScan: async () => {
+      throw { code: "provider_unavailable", status: 503 };
+    },
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  assert.equal(useScannerStore.getState().status, "error");
+  assert.deepEqual(released, ["cccccccc-cccc-4ccc-8ccc-cccccccccccc"]);
+  assert.deepEqual(calls, [], "no fallback to the app's own lookups after an outage");
+});
+
+test("Stage B: an unreadable 'found' answer is an error, not a miss", async () => {
+  const released = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    resolveBarcodeScan: async () => ({ status: "found", source: "dsld", scan: "reserved", dsld: { checked: true } }),
+    releaseBarcodeScan: async (id) => released.push(id),
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  assert.equal(useScannerStore.getState().status, "error");
+  assert.equal(released.length, 1);
+});
+
+test("Stage B: an exhausted allowance opens the paywall with no lookup at all", async () => {
+  const calls = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    ...legacyTripwires(calls),
+    resolveBarcodeScan: async () => {
+      throw { code: "scan_quota_exceeded", status: 402 };
+    },
+    normalizeBarcodeScanFailure: (error) =>
+      error?.code === "scan_quota_exceeded"
+        ? { status: "quota_exceeded", error }
+        : { status: "error", error },
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  assert.equal(useScannerStore.getState().status, "quota_exceeded");
+  assert.deepEqual(calls, []);
+});
+
+test("Stage B: a catalogue product without ingredients is not charged and asks about photos", async () => {
+  const calls = [];
+  const asked = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    ...legacyTripwires(calls),
+    resolveBarcodeScan: async () => ({
+      status: "found",
+      source: "catalog",
+      scan: "reserved",
+      master: { ...MASTER_ROW, active_ingredients_json: [], ingredient_count: 0 },
+    }),
+    requestScanRecovery: async (args) => {
+      asked.push(args.operationId);
+      return { status: "recovery", recoveries: null };
+    },
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  assert.equal(useScannerStore.getState().status, "no_ingredients");
+  assert.equal(asked.length, 1, "the server re-checks the providers on recover, as before");
+  assert.deepEqual(calls, []);
+});
+
+test("Stage B: an older server without resolve falls back to the legacy requests", async () => {
+  const sequence = [];
+  const { useScannerStore } = loadScannerStoreModule({
+    resolveBarcodeScan: async () => {
+      sequence.push("resolve");
+      return { unsupported: true };
+    },
+    beginBarcodeScan: async () => {
+      sequence.push("begin");
+      return { status: "reserved" };
+    },
+    fetchLocalBarcodeScanProduct: async () => {
+      sequence.push("master");
+      return masterProduct();
+    },
+    extractIngredientCandidatesFromList: (ingredients) => ingredients,
+    completeBarcodeScan: async () => sequence.push("complete"),
+  });
+
+  await useScannerStore.getState().processBarcode("0123456789012", "ean13");
+
+  assert.equal(useScannerStore.getState().status, "success");
+  assert.deepEqual(sequence, ["resolve", "begin", "master", "complete"]);
 });

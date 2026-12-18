@@ -13,6 +13,8 @@ import {
   validateEnrichProductImageRequest,
 } from "../_shared/enrich-product-image-policy.js";
 import { isTrustedEdgeFunctionRequest } from "../_shared/auth-policy.js";
+import { createAiUsageLedger } from "../_shared/ai-usage-ledger.ts";
+import { USAGE_KINDS } from "../_shared/ai-usage.js";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -425,7 +427,7 @@ function variantClues(product: Record<string, unknown>): string[] {
   ];
 
   patterns.forEach((pattern) => {
-    const matches = rawText.match(pattern) ?? [];
+    const matches: string[] = rawText.match(pattern) ?? [];
     matches.forEach((match) => {
       const clean = match.replace(/\s+/g, " ").trim();
       if (clean) clues.push(clean);
@@ -1307,6 +1309,9 @@ Deno.serve(async (req) => {
     let lastSerpApiError = "";
     let serpApiCallCount = 0;
     let earlyStop = false;
+    // Usage ledger (Phase 1): count paid searches, no query text or URL
+    // (the URL carries the API key).
+    const searchUsage = createAiUsageLedger({ adminSupabase, memberId: authenticatedUserId, operator: isTrustedRequest });
     let selectedResult: ReturnType<typeof scoreImageResult> | null = null;
 
     for (let index = 0; index < queryPlan.length; index += 1) {
@@ -1319,7 +1324,11 @@ Deno.serve(async (req) => {
       });
 
       serpApiCallCount += 1;
-      const response = await fetch(`${SERPAPI_URL}?${params.toString()}`);
+      const response = await searchUsage.fetch(`${SERPAPI_URL}?${params.toString()}`, {}, {
+        feature: "product_image_search",
+        kind: USAGE_KINDS.SERPAPI_SEARCH,
+        requestedModel: "google_images",
+      });
       const responseBody = await response.json().catch(() => ({}));
       const responseObject =
         responseBody && typeof responseBody === "object"

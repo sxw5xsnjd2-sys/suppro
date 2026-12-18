@@ -260,24 +260,27 @@ function buildDisplayHeading(match, supplement) {
   );
 }
 
+// One block per ingredient, under its own heading. Only a repeat of the same
+// ingredient is dropped: two ingredients can share wording (a common warning,
+// say) and each still needs its own entry.
 function buildSectionBody(matchedIngredients, supplementsByCatalogId, fieldName) {
-  const seenBodies = new Set();
-  const blocks = [];
+  const blocksByKey = new Map();
 
   (matchedIngredients ?? []).forEach((match) => {
     const supplement = supplementsByCatalogId.get(match.catalogId);
     const body = trimString(supplement?.[fieldName]);
-    const bodyKey = normalizeTextKey(body);
-
-    if (!bodyKey || seenBodies.has(bodyKey)) {
+    if (!body) {
       return;
     }
 
-    seenBodies.add(bodyKey);
-    blocks.push(`${buildDisplayHeading(match, supplement)}\n${body}`);
+    const block = `${buildDisplayHeading(match, supplement)}\n${body}`;
+    const blockKey = normalizeTextKey(block);
+    if (!blocksByKey.has(blockKey)) {
+      blocksByKey.set(blockKey, block);
+    }
   });
 
-  return blocks.join("\n\n") || null;
+  return Array.from(blocksByKey.values()).join("\n\n") || null;
 }
 
 function buildProductBenefitDriver(

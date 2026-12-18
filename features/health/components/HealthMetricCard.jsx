@@ -1,5 +1,6 @@
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
 import { appTheme, spacing, typography } from "@/theme";
 

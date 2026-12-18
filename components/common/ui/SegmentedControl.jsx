@@ -1,5 +1,7 @@
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { appTheme, shadows, typography } from "@/theme";
 
 // A floating white pill of options, styled like the tab bar: the selected
@@ -11,11 +13,13 @@ export function SegmentedControl({
   accessibilityLabel,
   style,
 }) {
+  const largeText = useLargeText();
+
   return (
     <View
       accessibilityRole="tablist"
       accessibilityLabel={accessibilityLabel}
-      style={[styles.track, style]}
+      style={[styles.track, largeText && styles.trackLarge, style]}
     >
       {options.map((option) => {
         const active = option.key === value;
@@ -28,6 +32,7 @@ export function SegmentedControl({
             onPress={() => onChange(option.key)}
             style={({ pressed }) => [
               styles.segment,
+              largeText && styles.segmentLarge,
               active && styles.segmentActive,
               pressed && !active && styles.segmentPressed,
             ]}
@@ -60,6 +65,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 10,
+  },
+  // Large text: each option is as wide as its label and the rest move to the
+  // next line.
+  trackLarge: {
+    flexWrap: "wrap",
+    borderRadius: 24,
+  },
+  segmentLarge: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: "auto",
+    maxWidth: "100%",
   },
   segmentActive: {
     backgroundColor: appTheme.colors.accentSoft,

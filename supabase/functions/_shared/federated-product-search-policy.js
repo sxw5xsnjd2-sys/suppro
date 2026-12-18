@@ -4,6 +4,9 @@ export const OVERALL_PRODUCT_EVIDENCE_CALCULATION_VERSION =
 export const MIN_SEARCH_QUERY_LENGTH = 2;
 export const MIN_EXTERNAL_SEARCH_QUERY_LENGTH = 3;
 export const MAX_SEARCH_QUERY_LENGTH = 120;
+// SUPPRO's own catalogue comes a page at a time.
+export const CATALOGUE_PAGE_SIZE = 12;
+export const MAX_CATALOGUE_OFFSET = 600;
 export const MAX_EAN_SEARCH_PAGES = 2;
 export const MAX_EAN_SEARCH_RESULTS = 12;
 
@@ -38,6 +41,21 @@ export function normalizeSearchQuery(value) {
     .replace(/\s+/gu, " ")
     .trim()
     .toLocaleLowerCase("und");
+}
+
+// The separate words of a search, safe to place in a LIKE pattern or a
+// PostgREST filter. Every word must match, in any order.
+export function getSearchWords(value) {
+  return Array.from(
+    new Set(normalizeSearchQuery(value).split(/[\s\\%_*,"()]+/u).filter(Boolean)),
+  ).slice(0, 8);
+}
+
+// A 12-digit UPC and the 13-digit EAN starting with 0 are one barcode. Shorter
+// codes keep their zeros, which can be significant (see sameBarcode).
+function barcodeKey(value) {
+  const code = normalizeSearchBarcode(value);
+  return /^\d{12,14}$/u.test(code) ? code.padStart(14, "0") : code;
 }
 
 export function normalizeSearchBarcode(value) {
@@ -76,7 +94,14 @@ export function validateFederatedSearchRequest(rawBodyText) {
   }
 
   const requestId = trimString(body?.requestId).slice(0, 100) || crypto.randomUUID();
-  return { ok: true, value: { requestId, normalizedQuery } };
+  const offset = body?.offset ?? 0;
+  if (!Number.isInteger(offset) || offset < 0 || offset > MAX_CATALOGUE_OFFSET) {
+    return validationError("Search page is invalid.", "invalid_offset");
+  }
+  return {
+    ok: true,
+    value: offset ? { requestId, normalizedQuery, offset } : { requestId, normalizedQuery },
+  };
 }
 
 export function validateResolveProductRequest(rawBodyText) {
@@ -239,6 +264,16 @@ function conservativeNameKey(candidate) {
   return `${brand}\u0000${name}`;
 }
 
+// Sharing a brand and name isn't enough to merge into a catalogue product when
+// the barcodes (or catalogue ids) say they are two products, such as two sizes.
+function areDistinctProducts(left, right) {
+  const ids = [left.canonicalProductId, right.canonicalProductId];
+  if (ids[0] && ids[1]) return ids[0] !== ids[1];
+  if (!ids[0] && !ids[1]) return false;
+  const barcodes = [barcodeKey(left.barcode), barcodeKey(right.barcode)];
+  return Boolean(barcodes[0] && barcodes[1] && barcodes[0] !== barcodes[1]);
+}
+
 export function dedupeFederatedCandidates(values) {
   const results = [];
   const barcodeIndex = new Map();
@@ -247,7 +282,7 @@ export function dedupeFederatedCandidates(values) {
   const nameIndex = new Map();
 
   const reindex = (candidate, index) => {
-    if (candidate.barcode) barcodeIndex.set(candidate.barcode, index);
+    if (barcodeKey(candidate.barcode)) barcodeIndex.set(barcodeKey(candidate.barcode), index);
     if (candidate.canonicalProductId) productIndex.set(candidate.canonicalProductId, index);
     providerIndex.set(`${candidate.provider}\u0000${candidate.providerStableId}`, index);
     const nameKey = conservativeNameKey(candidate);
@@ -260,11 +295,14 @@ export function dedupeFederatedCandidates(values) {
     if (!candidate) continue;
     const providerKey = `${candidate.provider}\u0000${candidate.providerStableId}`;
     const nameKey = conservativeNameKey(candidate);
+    const sameName = nameKey ? nameIndex.get(nameKey) : undefined;
     const index =
-      (candidate.barcode ? barcodeIndex.get(candidate.barcode) : undefined) ??
+      (barcodeKey(candidate.barcode) ? barcodeIndex.get(barcodeKey(candidate.barcode)) : undefined) ??
       (candidate.canonicalProductId ? productIndex.get(candidate.canonicalProductId) : undefined) ??
       providerIndex.get(providerKey) ??
-      (nameKey ? nameIndex.get(nameKey) : undefined);
+      (sameName !== undefined && !areDistinctProducts(results[sameName], candidate)
+        ? sameName
+        : undefined);
 
     if (index === undefined) {
       results.push(candidate);
@@ -303,7 +341,13 @@ export async function runBoundedProvider({ provider, execute, timeoutMs, limit, 
       .slice(0, limit)
       .map((item) => normalizeFederatedCandidate(item, provider))
       .filter(Boolean);
-    return { provider, status, results, durationMs: Math.max(0, now() - startedAt) };
+    return {
+      provider,
+      status,
+      results,
+      durationMs: Math.max(0, now() - startedAt),
+      ...(value?.hasMore === true ? { hasMore: true } : {}),
+    };
   } catch (error) {
     return {
       provider,
@@ -383,9 +427,15 @@ export async function runFederatedProductSearch({
   now = Date.now,
   timeouts = {},
   limits = {},
+  offset = 0,
 }) {
   const externalAllowed = normalizedQuery.length >= MIN_EXTERNAL_SEARCH_QUERY_LENGTH;
   const run = (provider, execute, external = false) => {
+    // Later pages are SUPPRO's catalogue only: other sources are never asked
+    // twice for one search.
+    if (offset > 0 && provider !== "master") {
+      return Promise.resolve(skippedSource(provider, "skipped_page"));
+    }
     if (external && !externalAllowed) return Promise.resolve(skippedSource(provider, "skipped_min_length"));
     const options = {
       provider,
@@ -400,7 +450,7 @@ export async function runFederatedProductSearch({
   };
 
   const sourceResults = await Promise.all([
-    run("master", () => providers.master(normalizedQuery)),
+    run("master", () => providers.master(normalizedQuery, offset)),
     run("dsld_cache", () => providers.dsldCache(normalizedQuery)),
     run("dsld", () => providers.dsldLive(normalizedQuery), true),
     run("ean_search", () => providers.ean(normalizedQuery), true),
@@ -411,9 +461,13 @@ export async function runFederatedProductSearch({
     requestId,
     normalizedQuery,
     results,
-    sources: Object.fromEntries(sourceResults.map(({ provider, results: rows, ...source }) => [
+    // Where the next page of the catalogue starts, or null when that was all.
+    nextOffset: sourceResults[0].hasMore && offset + CATALOGUE_PAGE_SIZE <= MAX_CATALOGUE_OFFSET
+      ? offset + CATALOGUE_PAGE_SIZE
+      : null,
+    sources: Object.fromEntries(sourceResults.map(({ provider, results: rows, status, durationMs }) => [
       provider,
-      { ...source, count: rows.length },
+      { status, durationMs, count: rows.length },
     ])),
   };
 }

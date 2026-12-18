@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { Image } from "expo-image";
 import { getProfilePhotoCacheKey } from "@/features/stacks/profilePhotoPolicy";
 import { formatPublicUsername, getProfileInitials } from "@/features/stacks/stackPolicy";
@@ -28,6 +29,7 @@ export function ProfileAvatar({ username, imageUrl, size = 64, busy = false, sty
       style={[styles.avatar, circle, style]}
     >
       <Text
+        allowFontScaling={false}
         style={[
           styles.initials,
           { fontSize: Math.round(size * 0.36), lineHeight: Math.round(size * 0.44) },

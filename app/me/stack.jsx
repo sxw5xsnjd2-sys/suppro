@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Share, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Share,
+  StyleSheet,
+  View,
+} from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -12,7 +20,11 @@ import {
 } from "@/components/common/ui";
 import { MeSubpageHeader } from "@/features/me/components/MeSubpageHeader";
 import { PublicStackItemRow } from "@/features/stacks/components/PublicStackItemRow";
-import { getPublicProfileShareUrl } from "@/features/stacks/discoveryPolicy";
+import {
+  getPublicProfileShareUrl,
+  getStackShareContent,
+} from "@/features/stacks/discoveryPolicy";
+import { STACK_LINK_ORIGIN } from "@src/lib/runtimeConfig";
 import {
   previewPublicStack,
   updatePublicProfile,
@@ -21,6 +33,7 @@ import {
   applyPublicProfile,
   usePublicStackState,
 } from "@/features/stacks/publicStack";
+import { fillMissingStackScores } from "@/features/stacks/stackEvidenceScores";
 import {
   buildPublicStackInput,
   describeStackVisibility,
@@ -37,13 +50,10 @@ import {
 import { useSupplementsStore } from "@/features/supplements/store";
 import { ME_ROUTES } from "@src/lib/routeCompatibility";
 import { appTheme, spacing, typography } from "@/theme";
+import { pluralise } from "@src/lib/pluralise";
 
 const NEVER_SHARED_COPY =
   "Doses, timing, schedules, dose logs and adherence always stay private.";
-
-function pluralise(count, singular) {
-  return `${count} ${singular}${count === 1 ? "" : "s"}`;
-}
 
 function getVisibilityTone(state) {
   if (state === STACK_VISIBILITY_STATES.PUBLIC) return "success";
@@ -72,11 +82,12 @@ export default function MyStackScreen() {
   useEffect(() => {
     let active = true;
     previewPublicStack(stackInput)
-      .then((rows) => {
+      .then((rows) => fillMissingStackScores(normalizePublicStackItems(rows)))
+      .then((items) => {
         if (!active) return;
         setPreview({
           signature: inputSignature,
-          items: normalizePublicStackItems(rows),
+          items,
           failed: false,
         });
       })
@@ -194,7 +205,9 @@ export default function MyStackScreen() {
       // Sharing is free. The link opens the same profile screen as Discover
       // People, so other members need to sign in and their monthly Stack-view
       // rules apply; making the Stack private stops it working.
-      const shareUrl = profileIsPublic ? getPublicProfileShareUrl(profile.public_id) : "";
+      const shareUrl = profileIsPublic
+        ? getPublicProfileShareUrl(profile.public_id, { origin: STACK_LINK_ORIGIN })
+        : "";
       return (
         <>
           {shareUrl ? (
@@ -202,10 +215,9 @@ export default function MyStackScreen() {
               label="Share my Stack"
               variant="primary"
               onPress={() => {
-                Share.share({
-                  message: `See the supplements I take on SUPPRO: ${shareUrl}`,
-                  url: shareUrl,
-                }).catch(() => {});
+                Share.share(getStackShareContent(shareUrl, Platform.OS)).catch(
+                  () => {},
+                );
               }}
               style={styles.actionButton}
               textStyle={styles.publishButtonText}

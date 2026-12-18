@@ -16,6 +16,8 @@ would break every app version currently installed, so it now lives in
 benefit rows and product rankings remain readable through the public API.
 Read section 1 before deploying anything.
 
+The 14 December measurement release has its own [Phase 1 handover](measurement.md), including local verification, deployment order and rollback. Section 12 summarises the NIH safeguards and the privacy choices screen added locally on 14 December: **Stage A and Stage B can ship together**, with the NIH safeguards.
+
 ---
 
 ## 1. Release blockers
@@ -92,12 +94,12 @@ New rate-limit keys (in `_shared/quota-policy.js`, no migration needed):
   - Welcome, "Stacks add up", "Safety first", the four evidence slides and the educational notice, then sign-up.
   - After sign-in, a profile step asks only for missing fields: name, age (18–120), username, and an optional photo.
   - On iOS, a one-time optional Apple Health offer; then the free home screen.
-  - The questionnaire, rating, referral, book-offer, paywall and loading steps are gone from first run. "Retake questionnaire" in Settings still opens the full questionnaire.
+  - The questionnaire, rating, referral, book-offer, paywall and loading steps are gone from first run. "Retake questionnaire" was removed from Settings on 17 December 2026 (section 22).
 - **Existing accounts** skip onboarding and are asked only for missing profile fields (usually a username). Sign-up no longer overwrites existing profile fields with blanks.
 - **Scanner:** "N of 3 free scans remaining this month"; the paywall is offered before any lookup when none are left.
 - **Product pages** are free, with a "Research evidence" lock. **Rankings** show a locked entry.
 - **Discover People:** search and previews are free. A member's Stack opens only from an explicit "View Stack" button, so tapping a search result never spends the monthly view.
-- **"Share my Stack"** shares a `suppro://people/<public_id>` link.
+- **"Share my Stack"** shares only a link: `suppro://people/<public_id>` until the website is set up, then an https link ([shared Stack links](stack-links.md)).
 - **Settings** leads with a SUPPRO Premium section (upgrade or manage, plus restore). The paywall opens over the current screen; "Not now" goes back.
 - **Provider keys are no longer in the app:** `app.config.js` and `src/lib/runtimeConfig.js` no longer carry the Go-UPC or EAN-Search keys, and the client helpers that used them were deleted.
 
@@ -300,6 +302,11 @@ Set with `supabase secrets set NAME=<value>`. Never put these in the app,
 | `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_VISION_MODEL`, `OPENAI_ORGANIZATION_ID`, `OPENAI_PROJECT_ID`, `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT`, `AZURE_DOCUMENT_INTELLIGENCE_KEY` | Existing | photo scanning | Unchanged. |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` / `INTERNAL_SERVICE_ROLE_KEY` | Platform-provided | all | Unchanged. |
 | `EDGE_FUNCTION_DEBUG_LOGS` | Existing, optional | logging | Leave off in production. |
+| `SCAN_DSLD_LOOKUP_ENABLED` | New (Stage B) | `scan-barcode` | Set `true`: every current build has `EXPO_PUBLIC_ENABLE_DSLD_LOOKUP=true`. Default off. |
+| `SCAN_DSLD_GLOBAL_HOURLY_LIMIT` | New, optional | `scan-barcode`, `persist-go-upc-product` | NIH requests per hour across all instances. Default 700, capped at 1,000 (NIH's per-IP limit). |
+| `SCAN_DSLD_ACCOUNT_HOURLY_LIMIT` | New, optional | `scan-barcode` | Uncached NIH lookups per account per hour. Default 30. |
+| `SCAN_RESOLVE_DEADLINE_MS` | New, optional | `scan-barcode` | Overall `resolve` deadline. Default 25000 (range 5000–45000). |
+| `AGGREGATE_MEASUREMENT_ENABLED` | Existing | measurement | Keep `false`. |
 
 Built-in constants (code, not configuration):
 - 3 scans and 1 Stack view per month; 15-minute scan holds and viewing sessions (`_shared/access-policy.js`).
@@ -524,7 +531,11 @@ free **recovery**:
 - **Limits.**
   - A recovery is bound to its barcode and lasts an hour.
   - Each recovery allows 5 photo attempts.
-  - A member can have 10 recoveries a month.
+  - A member can have 10 recoveries a month. One is used when the first photos
+    for a product are processed, not when the barcode isn't found. Leaving
+    without photos uses none, and retrying the same product doesn't use
+    another (migration `20261217110000_count_recoveries_when_photos_start.sql`,
+    section 14).
   - Past either limit nothing is charged.
   - **At the monthly limit:**
     - The failed scan's held unit is released, so the scan allowance is
@@ -993,3 +1004,231 @@ of `20261213200000_link_scan_catalogue_ingredients.sql` (recreate the function
 with `create or replace` from the `20261212161539` body plus its revoke and
 grant lines; a plain re-run of that file fails because the function exists). Leftover secrets are
 harmless.
+
+---
+
+## 12. NIH safeguards and privacy choices (14 December 2026)
+
+Implemented and tested locally. **Nothing has been deployed, committed or pushed**, and measurement stays off. The two change sets are independent and can be reviewed separately.
+
+### 12.1 Ship Stage A and Stage B together
+
+Stage A and Stage B can ship together, with the NIH safeguards. Stage B sends every NIH (DSLD) lookup from Supabase's shared IP addresses, so the safeguards are required before the Stage B app goes live. Details, request counts and the NIH bulk-download recommendation: [measurement handover](measurement.md#nih-safeguards-and-scan-deadline-14-december-2026).
+
+Migration order: `20261214131809_ai_privacy_permissions` → `20261214131815_phase1_aggregate_measurement` (Stage A) → `20261214170000_phase1_stage_b_resolution_measurement` (Stage B) → `20261214180000_scan_dsld_guard` → `20261214190000_privacy_choice_receipts`. Apply the guard migration before deploying `scan-barcode` or `persist-go-upc-product`. Set the secrets in section 5, deploy `scan-barcode` then `persist-go-upc-product`, then release the app. Hold `scan-supplement-photos` and `ai-supplement` until the app build with the Privacy screen is live.
+
+**NIH safeguards change set:** `supabase/functions/_shared/{dsld-scan-match.js, dsld-guard.js (new), barcode-providers.js, barcode-resolution.js, scan-barcode-handler.js, quota-policy.js, quota.ts}`, `supabase/functions/{scan-barcode, persist-go-upc-product}/index.ts`, `src/data/scanBarcodeApi.js`, `supabase/migrations/20261214180000_scan_dsld_guard.sql`, `supabase/tests/scan_dsld_guard_test.sql`, `scripts/runDisposableDbTests.sh` (NIH race check), `scripts/lib/{nihSafeguards (new), scanResolution, phase0EdgeCompatibility}.test.mjs`, `scripts/measurement/{fakeGuardDatabase.mjs (new), nihSafeguardsComparison.mjs (new), stageBComparison.mjs}`, `package.json` (test list, `benchmark:nih-safeguards`).
+
+### 12.2 Privacy choices screen
+
+One "Your privacy, your choice" step after Create account, a Privacy screen behind one row in Profile → Settings, and a "turned off" notice when a member opens a feature they haven't allowed. Full description, consent records and the UK GDPR / PECR / Apple / Google check: [privacy review, section 7](privacy-release-review.md#7-privacy-choices-ux-14-december-2026).
+
+**Privacy UX change set:** `features/privacy/{privacyChoices.js (new), PrivacyChoiceList.jsx (new), PrivacySettingsScreen.jsx (new), aiPermissions.js}`, `features/privacy/PrivacySettings.jsx` (removed; replaced by the Privacy screen), `app/privacy-settings.jsx` (new), `app/_layout.jsx`, `app/onboarding.jsx`, `app/(modals)/modal/{settings.jsx, ai-chat.jsx, supplement-info.jsx}`, `app/scanner/{index.jsx, photo-rescue.jsx}` (the photo choice is checked before the label-photo camera opens), `src/features/onboarding/OnboardingPrivacyScreen.jsx` (new), `src/lib/onboarding.js`, `supabase/functions/_shared/ai-privacy.js` (refusal wording only), `supabase/migrations/20261214190000_privacy_choice_receipts.sql`, `supabase/tests/privacy_choice_receipts_test.sql`, `scripts/lib/{privacyChoices (new), onboardingGateState, privacyRelease, featureAccess}.test.mjs`, `package.json` (test list).
+
+### 12.3 Checks run (local machine, 14 December 2026)
+
+`node --test scripts/lib/*.test.mjs` (all pass), `npm run test:db` and `npm run test:db:production-defaults` (15 files and 4 race checks, all pass), `npm run check:migrations`, `npm run lint`, `deno check --no-lock supabase/functions/*/index.ts`, `npx expo export` for iOS and Android. Phone checks: [device testing plan](device-testing-plan.md) (covers everything unreleased since Phase 0) and [privacy review, section 7](privacy-release-review.md#still-to-check-on-phones-ios-and-android-development-build-test-backend), plus a scan of a DSLD-only product, a provider-only product and an unknown barcode on each platform.
+
+## 13. Profile screens and username check (17 December 2026)
+
+Implemented and tested locally. **Not deployed, committed or pushed.**
+
+The single profile screen in onboarding is now one question per screen: age, username, optional photo (and name first, only for accounts without one). The required fields, the 18–120 age rule, the username rules, the private visibility defaults and the order of the other onboarding steps are unchanged.
+
+- **Saving:** nothing is written until the last screen, so answers can be changed freely (a saved username locks for 30 days). Until then they are kept on the device, per account, and removed when the profile is saved, on sign-out and on account deletion.
+- **New migration `20261217100000_username_availability`:** adds `public.is_username_available(text)`. A signed-in, non-anonymous member gets true, false, or null past 30 checks a minute or 300 a day. It returns nothing about the owner and reserves nothing; the unique constraint still decides. It confirms that a name is in use even when its owner's profile is private, as a failed claim already does.
+- **Deployment order:** either way round. Without the function the app shows no green tick and everything else works. Rollback: `drop function public.is_username_available(text);`.
+- **Files:** `src/features/onboarding/{OnboardingProfileScreen.jsx, v6Primitives.jsx, OnboardingPrivacyScreen.jsx (progress value only)}`, `src/features/onboarding/profile/` (new), `features/stacks/{useUsernameAvailability.js (new), publicProfileApi.js, ownProfilePhoto.js}`, `src/lib/{onboarding.js, account.js}`, `supabase/tests/username_availability_test.sql`, `scripts/lib/onboardingProfile.test.mjs` (new) and the tests that described the old screen.
+- **Still to run:** `npm run test:db` with the new SQL test (it passed against the local test database).
+
+## 14. Photo recoveries and returning from Privacy Settings (17 December 2026)
+
+Found in the phone test. Local and uncommitted; nothing is deployed.
+
+- **A recovery was used before any photo.** The server counted a photo recovery as soon as a scan confirmed a missing product. A member who then tapped Not now had still used 1 of 10. Now the first photo attempt uses it: `scan-supplement-photos` records that attempt after sign-in, rate limit, image and privacy checks, and before any OCR or AI work.
+  - Retries for the same product don't use another. A started recovery still counts after it's closed, so the limit can't be reset.
+  - Several missing products can now be open without using any, so the limit is also checked at the first attempt, under the member's lock. Past it the function answers `scan_recovery_limit` (429), processes nothing and charges nothing. The photo screen already handles that answer.
+  - A processed photo that can't be read still counts, because processing began.
+  - Scans are charged as before: a missing product never uses one.
+- **New migration `20261217110000_count_recoveries_when_photos_start`:** adds `started_scan_recoveries`, updates `grant_scan_recovery` and replaces `record_scan_recovery_attempt` with a version that takes the monthly limit. All three are for `service_role` only. No rows change, and recoveries opened earlier without photos stop counting.
+- **Deploy order:** the migration first, then `scan-supplement-photos`. The function already deployed keeps working with the new migration, with the same limit of 10. The new function needs the migration.
+- **The scanner lost the product.** It starts a fresh scan whenever it comes back into view, which also closed the recovery on the server. Now, when Privacy Settings is opened from a missing product's "turned off" notice, the scanner keeps that product for the return. Take pictures continues the same scan with no new lookup. Every other return to the scanner still starts fresh. This needs an app build.
+- **Files:** `app/scanner/index.jsx`, `features/privacy/aiPermissions.js`, `supabase/functions/_shared/{access.ts, access-policy.js}`, `supabase/functions/scan-supplement-photos/index.ts` (comment only).
+- **Tests:** `scripts/lib/scannerPrivacyReturn.test.mjs` (5, rendered with the real scanner store), `supabase/tests/scan_recovery_counting_test.sql` (30), and 2 more in `scripts/lib/scanAllowancePolicy.test.mjs`.
+
+## 15. Dose starts from the label's serving size (17 December 2026)
+
+Requested in the phone test. Local and uncommitted; nothing is deployed.
+
+- **Why Dose was blank:** the Add to Stack form was given only a product's name, ID and type. The serving size was saved but never passed on.
+- **Now:** a new Stack entry starts with the product's serving size ("2 Capsule(s)" becomes "2 capsules"), editable, with "Based on the label’s serving size. Adjust if needed." underneath. The form reads it from the catalogue record itself, so scans, search, history and product pages all behave the same.
+- **Which serving sizes are used:** only ones read from a label.
+  - NIH label: `dsld_verified` with `name_source` `dsld`.
+  - Label photos: `photo_verified` with `name_source` `photo_rescue_ai`.
+  - Plain `verified` is not enough. It's the column's default value, and catalogue imports (`name_source` `ai` or `raw`) have it with a serving size that a model extracted from Open Food Facts text. Those products stay blank, as do all retailer listings.
+- **Ambiguous wording stays blank:** ranges, alternatives, directions ("2 capsules daily"), strengths ("500 mg"), pack sizes and wording the app doesn't recognise. Nothing about frequency or recommended dose is worked out.
+- **The member's dose always wins:** a typed, edited or cleared dose is never replaced, and existing Stack entries are never prefilled.
+- **Server fix:** for an NIH label with a range or several servings, only the first amount was being saved. `dsldServingSizeText` in `_shared/persist-product-policy.js` now keeps the whole wording ("1 to 2 Capsule(s)"). NIH amounts are stored per serving, so scores don't change. Records already saved from such a label keep the shorter text until they're saved again.
+- **To release:** an app build, plus `scan-barcode` and `persist-go-upc-product` for the server fix. No migration. The app change works without the server fix.
+- **Files:** `features/supplements/{servingSizeDose.js, useDoseField.js}` and `src/data/getProductLabelServingDose.js` (new), `app/(modals)/modal/supplement.jsx`, `supabase/functions/_shared/persist-product-policy.js`.
+- **Tests:** `scripts/lib/servingSizeDose.test.mjs` (12, including the rendered form).
+
+## 16. Ingredient breakdown left out an ingredient (17 December 2026)
+
+Found in the phone test with barcode F. Local and uncommitted; needs an app build only.
+
+- **Symptom:** the product page listed Vitamin C and Zinc, but "Ingredient breakdown" described only Vitamin C.
+- **Cause:** `buildSectionBody` in `src/data/buildLinkedSupplementPayload.js` removed repeats by comparing the description text alone, so a second ingredient with the same text lost its whole entry. The code dates from the first scanning release. The local catalogue gives every ingredient the same description, which is why it showed up there.
+- **Reach:** any product whose ingredients share wording, in Ingredient breakdown, Ingredient guidance, Potential benefits and **Risks & Interactions**, on Free and Premium. Saved data, linked ingredients, doses and scores were never affected.
+- **Fix:** a repeat is now the same ingredient with the same text. Ingredients without details still have no entry.
+- **Tests:** two in `scripts/lib/buildLinkedSupplementPayload.test.mjs`, and `scripts/lib/productIngredientBreakdown.test.mjs`, which renders the real product page on Free and Premium.
+
+## 17. Stack previews said "Not rated" (17 December 2026)
+
+Found in the phone test. Local and uncommitted; needs an app build only.
+
+- **Symptom:** every product in Profile → My Stack said "Not rated", though Home and the product page showed its score.
+- **Cause:** Home and the product page work the score out from the product's ingredients. The Stack preview, and the Stack other members see, read a stored copy (`supplement_products_master.overall_evidence_score`). Only the nightly `refresh-product-scores` job fills that in, at 03:00 UTC and 25 products a run, so a new product has none until then, or longer if more than 25 are waiting. The local test stack never runs the job.
+- **Not the cause:** product IDs. They reach the server intact, and it returns the right product for each.
+- **Reach:** private and public previews and other members' Stacks, on Free and Premium. Ingredients tracked on their own were never affected.
+- **Fix:** `features/stacks/stackEvidenceScores.js` works out the missing scores with the calculation Home uses. Stored scores are kept, products that can't be scored stay "Not rated", and a lookup that fails or takes over 5 seconds shows the Stack without them.
+- **Unchanged:** scoring rules, the Stack-view allowance, and what is shared (no doses or schedules). Only the free overall score is used; no Premium evidence is requested.
+- **Search:** it works scores out itself, but only for products whose doses can all be compared with a target. For the rest it falls back to the stored score, so a new one could say "Not rated" there too. Section 18 fixes that.
+- **Files:** `features/stacks/{stackEvidenceScores.js (new), discoveryApi.js}`, `app/me/stack.jsx`.
+- **Tests:** `scripts/lib/stackPreviewScores.test.mjs` (7), which renders both real screens on Free and Premium.
+
+## 18. Products are scored when they're saved (17 December 2026)
+
+Requested after section 17. Local and uncommitted; nothing is deployed.
+
+- **Now:** when a scan, a search selection or label photos save a product or change its ingredients, the server answers as before and then scores that product in the background. Until now it waited for the nightly job.
+- **Same rules:** it uses the nightly job's own queue, scoring and commit, for one product. Products that can't be scored are stored without a score and stay "Not rated". Scoring doesn't change a product's verification status, and protected records aren't rewritten or rescored.
+- **Rankings:** still only `verified`, `photo_verified` and `dsld_verified` products. An eligible new product now appears straight away instead of after the nightly run.
+- **Fallback:** the save itself queues the product in the database, in the same transaction. If scoring fails, is cut off or isn't deployed yet, the product stays queued for the unchanged nightly job. If the product is saved again while it's being scored, it's scored again.
+- **Still left to the nightly job:** changes that don't go through a member's save, such as `research-pending-supplements`, the operator scripts and edits in SQL. It scores 25 products a run. Products scored on save no longer use those places.
+- **New migration `20261217120000_claim_one_product_score_refresh`:** adds `claim_product_score_refresh(uuid, text, text)`, for `service_role` only. No table or row changes.
+- **Deploy order:** the migration, then `persist-go-upc-product` and `scan-supplement-photos`. No app build. Functions deployed without the migration leave products queued, as today. Older app builds benefit too.
+- **Speed (local, 57 saves each):** the median save took 9 to 17 ms before and 8 to 10 ms after, because queueing moved out of the request too. Scores were stored a median 11 ms after the save, 160 ms at most. Hosted timings will be slower and haven't been measured. Search code isn't touched.
+- **Files:** `supabase/functions/_shared/product-score-refresh.ts`, `supabase/functions/{persist-go-upc-product, scan-supplement-photos}/index.ts`.
+- **Tests:** `scripts/lib/productScoreOnSave.test.mjs` (6), one more each in `phase0EdgeCompatibility` and `photoRescuePersistence` (both answer while scoring is stuck), and `supabase/tests/product_score_on_save_test.sql` (24, run against the local test database and rolled back).
+- **Still to run:** `npm run test:db`, which needs 5 GB of free disk.
+
+## 19. Health entries can be edited (17 December 2026)
+
+Local and uncommitted. App code only: no migration, function or app build change.
+
+- **Cause:** every slider release and every save in the entry sheet added a new entry. Nothing could update one, and the sheet's "Update today" button added another entry too.
+- **"+" always adds a new entry**, for every metric, with an empty note and the usual starting value. The sheet's button says "Save".
+- **Sliders** change today's most recent entry and keep its note and time, or create today's first entry (`setLatestScore`).
+- **Editing:** tapping a row on the metric screen opens the sheet with its value and note and "Save changes" (`updateEntry`; the date and time can't be changed). "Show older entries" reaches rows beyond the last five. Deleting still asks first.
+- **Times:** rows show "17 Dec, 14:05". New entries store a local `time`. Older ones get it from their id (`getEntryTime`). The onboarding weight has none.
+- **Calculations (`getCalculationEntries`):** each day of a subjective score counts once, as its average, in the chart, the average, the Health cards' small charts and the trends on Home and Stats. "Over N entries" in Stats still counts entries. Weight, blood pressure, glucose, training and other measurements count every reading. A day of sleep is its total (section 20).
+- **Existing entries** are never merged, changed or removed.
+- **Apple Health rows** are read-only and labelled. The bin was removed from them, because a sync could bring the value back. A member's own entry still replaces the Apple value for that date, and deleting it brings the Apple value back.
+- **Premium:** opening an entry uses the existing `health_metric_entry` check. The slider now uses the current check instead of the one from its first render.
+- **Also fixed:** a screen left open past midnight writes to the new day. A severity score of 0 no longer shows as 5 on the metric screen. An Apple Health sync no longer resets a half-filled sheet. The onboarding weight stays edited or deleted at the next launch.
+- **Stored data:** additions to `health-store` only: `time` on new entries, `editedAt` on edited ones, and `dismissedEntryIds`. The store version is unchanged.
+- **Tests:** `scripts/lib/healthEntryEditing.test.mjs` (19), with `meSegments.test.mjs` and `metricTrends.test.mjs` updated.
+
+## 20. Day view for health metrics (17 December 2026)
+
+Local and uncommitted. App code only, JavaScript only: no migration, function or new native module.
+
+- **Day view ("D"):** one calendar day, with arrows to step between days. The left arrow always works, and an empty day says "No entries for this day". The right arrow is off only on today. Scores, blood pressure, glucose and weight (`isIntradayMetric`) get a line chart by time of day, with the average, highest and lowest. Training shows the day's sessions as bars. It's the default for scores; other metrics still open on the week.
+- **Only recorded readings:** a tap or drag selects the nearest one and shows its score, time and note, with a selection haptic when it changes. The curve is monotone, so it can't rise above or dip below the readings on either side. A reading without a known time counts in the average and is mentioned under the chart, not plotted.
+- **Time axis** fits the day's readings. A single reading gets the full 24 hours.
+- **Longer charts** are unchanged, except that tapping a day opens it. On an earlier day, the list below shows that day's entries, ready to edit. Logging goes back to today.
+- **Sleep:** a day is the total of its entries (`getCalculationEntries`), on charts, the Health card and trends. Entries saved before `time` existed were corrections of each other, so only the last of those counts.
+- **Apple Health import fixes (`appleHealth.js`):**
+  - Overlapping sleep records count once.
+  - A night counts towards the day it ended. Sleep less than 2 hours apart is one session.
+  - The sync reads whole days, and the evening before for sleep. Until now an afternoon sync deleted the previous day's sleep and morning measurements and didn't read them again.
+  - Weight, blood pressure and glucose keep the time they were measured. There's still one value a day, the latest.
+  - The last 180 days are re-read once (`appleHealthImportVersion`) to repair history. That pass only replaces values. It never removes a day Apple Health returns nothing for.
+- **Naps and corrections:** section 21.
+- **Also fixed:** cardio and endurance bars ran off the top of the chart above 12 minutes. "7h 60m" can't appear any more.
+- **Files:** `features/health/dayReadings.js`, `features/health/components/DayReadingsChart.jsx`, `app/health/[metric].jsx`.
+- **Tests:** `scripts/lib/healthDayView.test.mjs` (15), `scripts/lib/appleHealthImport.test.mjs` (3).
+- **Fixed after the first phone test:** the left arrow stopped at the first day with an entry, so it did nothing when everything was logged today. Its touch area was also 36 points instead of 44.
+- **On the phone:** all Day view checks passed. Still to test: a real Apple Health sync.
+
+## 21. Add a nap and Edit sleep (17 December 2026)
+
+Local and uncommitted. JavaScript only: no migration, function or new native module.
+
+- **Sleep has its own sheet (`SleepEntryModal`).** When sleep is recorded for the day, "+" offers "Add a nap" and "Edit sleep". Otherwise it offers "Log sleep" and "Add a nap". It works on the day shown in the Day view, so earlier days can be corrected too. Sleep is entered in hours and minutes.
+- **A nap** has start and end times and adds to the day's total. It no longer hides Apple Health's night.
+- **Edit sleep** replaces the day's main sleep and leaves added naps in place. Tapping an Apple Health sleep row opens it directly. The correction is a separate entry: Apple Health's record stays stored as it was, and deleting the correction brings it back. The app has no permission to write to Apple Health.
+- **Overlaps:** each minute counts once across Apple Health's sleep and the member's naps. The form shows how much is already recorded, and won't add a nap that is fully covered. The sum is in one place, `summarizeSleepDay` in `features/health/sleep.js`, used by the form, charts, averages, trends and the Health card.
+- **Stored data:** naps have `kind: "nap"`, `start` and `end`. Corrections have `replacesAppleHealth` and `replacedPeriods`. Apple Health sleep entries gain `periods`, the times asleep. The import version is now 3, so recent history is re-read once.
+- **Limits:**
+  - Sleep the member logs or corrects is a duration without times. A nap can be checked against the Apple Health periods it replaced, but not against sleep logged by hand.
+  - A correction covers Apple Health's whole figure for the day, including sleep it records later that day.
+  - A nap can't cross midnight.
+- **Shared sheet:** the frame and styles moved from `HealthEntryModal` to `EntrySheet`, unchanged except for a height limit so tall forms scroll on small phones.
+- **Tests:** `scripts/lib/sleepEntries.test.mjs` (9).
+- **Not tested on a phone yet.**
+
+## 22. Fixes after the iPhone testing session (17 December 2026)
+
+Implemented and tested locally. **Not deployed, committed or pushed.** Measurement stays off.
+
+### 22.1 What changed
+
+| Area | Change |
+|---|---|
+| Account deletion | All database rows go in one transaction, so a failure leaves the account whole and a retry finishes it. A repeat after success also succeeds. The app clears the phone's data and returns to the welcome screen. Errors are in plain words |
+| Reminders | The switch changes on the first tap and goes back only if saving fails. Development builds log what iOS has scheduled. A dose due in less than 60 seconds is skipped until the next day |
+| Stack links | Sharing and copying give only a link. Website and store setup: [shared Stack links](stack-links.md) |
+| Text size | One shared text component lets text grow until 36 points (always at least 1.35 times). Rows stack and limits on lines are lifted above 1.35 times. The tab bar keeps its height, as iOS's own do: pressing and holding a tab shows its name enlarged |
+| Privacy checks | Answer within 6 seconds offline. A choice that can't be confirmed is treated as off, and the server still checks every request |
+| Privacy screen | The error is above the options, and only the switch being changed moves |
+| Old questionnaire | Removed from Settings; old links go to the home screen. Its screens remain in the code, unreachable, and can be deleted later |
+| Sleep charts | Naps are stacked in amber, with a legend. The small chart on the Health page counted a day twice and could show only the nap: fixed |
+| Rankings | Loading, failed, empty and loaded are separate, and "Try again" asks the server again |
+| Wording | One rule for singular and plural ("1 day") |
+| Search | Ingredients first, then products. Coverage below |
+
+### 22.2 Search coverage
+
+| Source | Searched by name? | Ingredients and doses in results? | Cost and limits | State |
+|---|---|---|---|---|
+| `supplement_products_master` (our products) | Yes | Yes | Free | **Fixed.** It returned at most 12, in no set order, and only exact phrases in the name. Now name, brand and ingredient, any word order, ranked, with more pages. Products without a photo, dose or verification are included and keep their restrictions |
+| `supplements` and aliases (active ingredients) | Yes | Evidence and dose guidance | Free | Shown first |
+| `user_custom_supplements` | Yes, the member's own only | As entered | Free | Unchanged |
+| `dsld_products_cache` (saved NIH labels) | Yes | Yes | Free | **Fixed:** brand is searched too |
+| NIH DSLD, live | Yes, from 3 characters, up to 8 results | When the product is opened | Free. 1,000 requests an hour for each server address. Cached 15 minutes | Unchanged. Searches aren't counted by the scanner's hourly NIH guard |
+| EAN-Search | Yes, when its token is set, up to 12 results | No | Paid for each request. Cached 15 minutes | Unchanged |
+| Go-UPC | No, barcode only | When scanned | Paid | Unchanged |
+| Healthcare API (Holland & Barrett, Superdrug, Tesco) | No, barcode only as built | When scanned | Paid | Unchanged |
+| Open Food Facts, live | No, barcode only | When scanned | Free, with a fair-use limit | Gap |
+| `off_products` (our Open Food Facts import) | Only products already moved into our products table | Raw text until processed | Free | Gap |
+| `retail_supplement_product_staging` | No | Raw shop data, not processed | Free | Gap |
+| `barcode_product_seed` | No, not used by the app | No | Free | Gap |
+
+A member can search 30 times a minute and 500 times a day; "Show more" counts. The gaps hold unprocessed records: showing them would put products without checked ingredients or doses in the results. How many there are in production is not known here.
+
+### 22.3 Deployment order
+
+1. Apply `20261217130000_atomic_account_deletion`, then deploy `delete-account`.
+2. Apply `20261217140000_catalogue_product_search`, then deploy `search-supplement-products`.
+3. Release the app.
+
+Each function needs its migration first. Installed apps keep working with both.
+
+### 22.4 Checks run
+
+| Check | Result |
+|---|---|
+| `node --test scripts/lib/*.test.mjs` | 1,336 of 1,336 |
+| `test:functions`, `test:stacks`, `test:photo-capture`, `test:measurement`, `test:reminders` | All passed |
+| Lint, `check:migrations`, `deno check` on all functions | No errors |
+| `expo export`, iOS and Android | Both built |
+| Database tests | 20 files, 574 checks, and 4 race checks, all passed in an empty copy on the local server |
+| `npm run test:db` and `test:db:production-defaults` | **Not run:** too little disk space (1.8 GiB free; they keep 5 GiB free). Run both before deploying. Account deletion depends on default permissions, so the second matters most |
+
+### 22.5 Still to do
+
+- Deleting an account doesn't remove the customer records at RevenueCat or PostHog.
+- The chart's axis labels don't grow with the text size. The same values are listed as text below it.
+- Reminders, text size, deletion and the other retests on the iPhone: `DEVICE-TEST-RUN.md`, finding 24.

@@ -18,7 +18,9 @@ export async function fetchPremiumContent(action, params = {}, { signal } = {}) 
       { action, ...params },
       { fallbackMessage: "We couldn't load the research right now.", signal }
     );
-    return { data: Array.isArray(result?.data) ? result.data : [], error: null };
+    // An answer without rows isn't the same as "there are none".
+    if (!Array.isArray(result?.data)) throw new Error("Unexpected premium content response");
+    return { data: result.data, error: null };
   } catch (error) {
     return { data: null, error };
   }

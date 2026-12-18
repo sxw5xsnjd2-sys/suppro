@@ -1,3 +1,11 @@
+import {
+  aiPermissionOffCopy,
+  ensureAiPermission,
+  loadAiPermissions,
+  openPrivacySettings,
+  useAiPermissionChanges,
+} from "@/features/privacy/aiPermissions";
+import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -6,10 +14,10 @@ import {
   Linking,
   Pressable,
   StyleSheet,
-  Text,
   useWindowDimensions,
   View,
 } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
@@ -118,6 +126,7 @@ function PhotoRescueFallback({
   description,
   primaryLabel,
   onPrimaryPress,
+  secondaryLabel = "Back",
 }) {
   return (
     <View style={styles.fallbackScreen}>
@@ -131,7 +140,7 @@ function PhotoRescueFallback({
             onPress={onPrimaryPress}
           />
           <AppButton
-            label="Back"
+            label={secondaryLabel}
             variant="ghost"
             onPress={goBackOrLeaveScanner}
           />
@@ -140,6 +149,10 @@ function PhotoRescueFallback({
     </View>
   );
 }
+
+// The words share one screen with the camera guide and can't scroll, so they
+// grow to 1.6 times their size. The guide itself never changes.
+const LARGEST_OVERLAY_SCALE = 1.6;
 
 export function ScannerPhotoRescueScreen() {
   const {
@@ -196,6 +209,35 @@ export function ScannerPhotoRescueScreen() {
   useEffect(() => {
     resetPhotoRescueState();
   }, [resetPhotoRescueState]);
+
+  // The camera opens only once this account has allowed AI-powered label
+  // scanning: the entry buttons check first, and this covers opening the
+  // screen directly or turning the choice off meanwhile. Checked again when
+  // the account or a privacy choice changes (for example after Open Privacy
+  // Settings). "checking" | "allowed" | "off" | "unavailable".
+  const accountId = useAccountAccessStore((state) => state.accountId);
+  const privacyRevision = useAiPermissionChanges((state) => state.revision);
+  const [photoPermission, setPhotoPermission] = useState("checking");
+  const [permissionCheck, setPermissionCheck] = useState(0);
+  useEffect(() => {
+    let active = true;
+    if (!accountId) {
+      setPhotoPermission("off");
+      return undefined;
+    }
+    setPhotoPermission((current) => (current === "allowed" ? current : "checking"));
+    loadAiPermissions(accountId).then(
+      (permissions) => {
+        if (active) setPhotoPermission(permissions.has("photo") ? "allowed" : "off");
+      },
+      () => {
+        if (active) setPhotoPermission("unavailable");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [accountId, permissionCheck, privacyRevision]);
 
   useEffect(() => {
     if (!cameraModuleError) return;
@@ -454,7 +496,11 @@ export function ScannerPhotoRescueScreen() {
         return;
       }
 
+      const accountId = useAccountAccessStore.getState().accountId;
+      if (!await ensureAiPermission(accountId, "photo") ||
+          useAccountAccessStore.getState().accountId !== accountId) return;
       await enhanceScanWithPhotos({
+        expectedAccountId: accountId,
         scanSessionId: effectiveScanSessionId,
         ingredientsPhoto,
         latencyTraceId: latencyTrace.traceId,
@@ -515,7 +561,6 @@ export function ScannerPhotoRescueScreen() {
         status: error?.status,
         isQuotaLimited: error?.isQuotaLimited,
         retryAfterSeconds: error?.retryAfterSeconds,
-        raw: error,
       });
 
       setCaptureError(
@@ -537,6 +582,39 @@ export function ScannerPhotoRescueScreen() {
         description="Photo rescue needs camera support in this build. Restart Expo from the suppro folder and rebuild the app after installing native modules."
         primaryLabel="Back"
         onPrimaryPress={goBackOrLeaveScanner}
+      />
+    );
+  }
+
+  if (photoPermission !== "allowed" && !submitting) {
+    if (photoPermission === "checking") {
+      return (
+        <View style={styles.fallbackScreen}>
+          <ActivityIndicator
+            accessibilityLabel="Checking your privacy settings"
+            color={appTheme.colors.accentInk}
+          />
+        </View>
+      );
+    }
+    if (photoPermission === "unavailable") {
+      return (
+        <PhotoRescueFallback
+          title="Couldn't check your privacy settings"
+          description="Check your connection and try again. Nothing has been sent."
+          primaryLabel="Try again"
+          onPrimaryPress={() => setPermissionCheck((count) => count + 1)}
+        />
+      );
+    }
+    const offCopy = aiPermissionOffCopy("photo");
+    return (
+      <PhotoRescueFallback
+        title={offCopy.title}
+        description={offCopy.message}
+        primaryLabel={offCopy.openLabel}
+        onPrimaryPress={openPrivacySettings}
+        secondaryLabel={offCopy.dismissLabel}
       />
     );
   }
@@ -609,6 +687,7 @@ export function ScannerPhotoRescueScreen() {
             variant="overlay"
             size="md"
             onPress={goBackOrLeaveScanner}
+            maxFontSizeMultiplier={LARGEST_OVERLAY_SCALE}
             style={styles.topButton}
             textStyle={styles.topButtonText}
           />
@@ -622,6 +701,7 @@ export function ScannerPhotoRescueScreen() {
             ]}
           >
             <Text
+              maxFontSizeMultiplier={LARGEST_OVERLAY_SCALE}
               style={[
                 styles.stepPillText,
                 captureFlashVisible && styles.stepPillTextSuccess,
@@ -643,7 +723,10 @@ export function ScannerPhotoRescueScreen() {
           >
             {qualityMessage ? (
               <View style={styles.qualityWarning}>
-                <Text style={styles.qualityWarningText}>{qualityMessage}</Text>
+                <Text
+                  maxFontSizeMultiplier={LARGEST_OVERLAY_SCALE}
+                  style={styles.qualityWarningText}
+                >{qualityMessage}</Text>
               </View>
             ) : null}
             {captureFlashVisible ? (
@@ -653,7 +736,7 @@ export function ScannerPhotoRescueScreen() {
                   { opacity: flashOpacity, transform: [{ scale: flashScale }] },
                 ]}
               >
-                <Text style={styles.captureSuccessCheck}>✓</Text>
+                <Text allowFontScaling={false} style={styles.captureSuccessCheck}>✓</Text>
                 <Text style={styles.captureSuccessLabel}>
                   Ingredients captured
                 </Text>
@@ -661,6 +744,8 @@ export function ScannerPhotoRescueScreen() {
             ) : null}
           </View>
           <Text
+            // Already fills the line between the guide and the shutter.
+            maxFontSizeMultiplier={1}
             style={styles.title}
             numberOfLines={1}
             adjustsFontSizeToFit
@@ -669,7 +754,12 @@ export function ScannerPhotoRescueScreen() {
             {stepTitle}
           </Text>
           {stepDescription ? (
-            <Text style={styles.description}>{stepDescription}</Text>
+            <Text
+              maxFontSizeMultiplier={LARGEST_OVERLAY_SCALE}
+              style={styles.description}
+            >
+              {stepDescription}
+            </Text>
           ) : null}
         </View>
 
@@ -870,6 +960,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   restartButton: {
+    flexShrink: 1,
     backgroundColor: "rgba(255,255,255,0.14)",
   },
   restartButtonText: {

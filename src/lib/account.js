@@ -7,6 +7,7 @@ import * as AppleAuthentication from "expo-apple-authentication";
 import * as Crypto from "expo-crypto";
 import * as WebBrowser from "expo-web-browser";
 import { hasNonAnonymousSession, isAnonymousUser } from "./authState";
+import { normalizeEdgeFunctionInvokeError } from "./edgeFunctionErrors";
 import {
   getDeleteAccountCleanupStorageKeys,
   getSignOutCleanupStorageKeys,
@@ -18,6 +19,7 @@ import {
 } from "./oauthLoginState";
 import {
   getAccountOnboardingStorageKeys,
+  getOnboardingProfileDraftStorageKey,
   notifyOnboardingGateChange,
   ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY,
   ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY,
@@ -572,6 +574,8 @@ export async function clearLocalPersistedAppData(options = {}) {
     // Former device-wide Apple Health flags, which outlived accounts.
     ONBOARDING_APPLE_HEALTH_COMPLETED_STORAGE_KEY,
     ONBOARDING_APPLE_HEALTH_CONNECT_REQUESTED_STORAGE_KEY,
+    // Unsaved profile answers (they include an age) don't outlive the session.
+    getOnboardingProfileDraftStorageKey(accountScopedUserId),
     // A deleted account's own setup markers. Signing out keeps them, so the
     // same member logging back in doesn't repeat the optional steps.
     ...(removeAccountScopedLocalData
@@ -658,6 +662,53 @@ export async function forceClearDeletedAccountLocalState(options = {}) {
 
   if (cleanupError) {
     throw cleanupError;
+  }
+}
+
+export const DELETE_ACCOUNT_OFFLINE_MESSAGE =
+  "We couldn't reach SUPPRO, so your account hasn't been confirmed as deleted. Check your connection and try again.";
+const DELETE_ACCOUNT_FAILED_MESSAGE =
+  "We couldn't delete your account just now. You're still signed in, so please try again in a moment.";
+const DELETE_ACCOUNT_SIGNED_OUT_MESSAGE =
+  "Please sign in again to delete your account.";
+
+// Deletes the signed-in account on the server, then clears this device. The
+// device is only cleared once the server has said the account is gone, so a
+// failure leaves the member signed in with everything still here. Trying again
+// is safe, including when the first answer never arrived: the server reports an
+// account that is already gone as deleted.
+export async function deleteAccountAndClearLocalState() {
+  const { data: sessionData, error: sessionError } =
+    await supabase.auth.getSession();
+  const session = sessionData?.session ?? null;
+  const userId = session?.user?.id ?? null;
+  if (sessionError || !session?.access_token || !userId) {
+    throw new Error(DELETE_ACCOUNT_SIGNED_OUT_MESSAGE);
+  }
+
+  const { data, error } = await supabase.functions.invoke(
+    DELETE_ACCOUNT_FUNCTION_NAME,
+    { headers: { Authorization: `Bearer ${session.access_token}` } },
+  );
+  if (error) {
+    const { message } = await normalizeEdgeFunctionInvokeError(error, {
+      fallbackMessage: error.context?.status
+        ? DELETE_ACCOUNT_FAILED_MESSAGE
+        : DELETE_ACCOUNT_OFFLINE_MESSAGE,
+      unauthorizedMessage: DELETE_ACCOUNT_SIGNED_OUT_MESSAGE,
+    });
+    throw new Error(message);
+  }
+  if (data?.success !== true) throw new Error(DELETE_ACCOUNT_FAILED_MESSAGE);
+
+  try {
+    await signOutAndClearLocalState({
+      preserveLoginGate: false,
+      removeAccountScopedLocalData: true,
+    });
+  } catch {
+    console.warn("Falling back to forced local cleanup after account deletion.");
+    await forceClearDeletedAccountLocalState({ accountScopedUserId: userId });
   }
 }
 

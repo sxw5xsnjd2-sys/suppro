@@ -151,12 +151,13 @@ function buildBenefitRows(scoredIngredients, supplementsById) {
   return sortedRows;
 }
 
-export function buildProductScoreCachePayload({
+// The dose-scored linked active ingredients of one catalogue product: the
+// single computation behind product scores, rankings and Stage B score
+// readiness (_shared/product-quality.js). null without a product id.
+export function scoreProductIngredients({
   masterProduct,
   ingredientRows,
   supplementRows,
-  calculationVersion = PRODUCT_SCORE_CALCULATION_VERSION,
-  calculatedAt = new Date().toISOString(),
 }) {
   const productId = trimString(masterProduct?.product_id);
   if (!productId) return null;
@@ -183,6 +184,24 @@ export function buildProductScoreCachePayload({
     supplementsByCatalogId: supplementsById,
     servingSizeText: trimString(masterProduct?.serving_size_text) || null,
   });
+
+  return { productId, supplementsById, matchedIngredients, scoredIngredients };
+}
+
+export function buildProductScoreCachePayload({
+  masterProduct,
+  ingredientRows,
+  supplementRows,
+  calculationVersion = PRODUCT_SCORE_CALCULATION_VERSION,
+  calculatedAt = new Date().toISOString(),
+}) {
+  const scored = scoreProductIngredients({
+    masterProduct,
+    ingredientRows,
+    supplementRows,
+  });
+  if (!scored) return null;
+  const { productId, supplementsById, scoredIngredients } = scored;
   const overallEvidence = buildProductEvidenceScoreData(scoredIngredients);
 
   return {
@@ -223,26 +242,29 @@ export function createSupabaseProductScoreRepository(adminSupabase) {
       return data ?? [];
     },
 
-    async load(productIds) {
+    // signal (optional) bounds Stage B measurement reads; the score worker
+    // passes none.
+    async load(productIds, { signal = null } = {}) {
+      const bounded = (query) => signal ? query.abortSignal(signal) : query;
       const [masterRows, ingredientRows] = await Promise.all([
         queryRows(
-          adminSupabase
+          bounded(adminSupabase
             .from("supplement_products_master")
             .select(
-              "product_id, display_name, serving_size_text, verification_status",
+              "product_id, display_name, serving_size_text, verification_status, ingredient_count",
             )
-            .in("product_id", productIds),
+            .in("product_id", productIds)),
           "supplement_products_master",
         ),
         queryRows(
-          adminSupabase
+          bounded(adminSupabase
             .from("product_active_ingredients")
             .select(
               "id, product_id, canonical_supplement_id, raw_name, canonical_name, display_name, dosage_value, dosage_unit, dosage_original_text, chemical_form, amount_basis, dose_confidence, dose_review_reason",
             )
             .in("product_id", productIds)
             .eq("ingredient_type", "active")
-            .not("canonical_supplement_id", "is", null),
+            .not("canonical_supplement_id", "is", null)),
           "product_active_ingredients",
         ),
       ]);
@@ -255,12 +277,12 @@ export function createSupabaseProductScoreRepository(adminSupabase) {
       );
       const supplementRows = supplementIds.length
         ? await queryRows(
-          adminSupabase
+          bounded(adminSupabase
             .from("supplements")
             .select(
               "id, name, status, evidence_score, how_to_use, recommended_dose_json, dose_scoring_profile_json, supplement_benefits(label, score)",
             )
-            .in("id", supplementIds),
+            .in("id", supplementIds)),
           "supplements",
         )
         : [];

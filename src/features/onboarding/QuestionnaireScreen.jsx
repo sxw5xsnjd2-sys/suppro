@@ -15,9 +15,10 @@ import {
   Pressable,
   Image,
   StyleSheet,
-  Text,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Haptics from "expo-haptics";
 import { StatusBar } from "expo-status-bar";
@@ -83,8 +84,9 @@ const ONBOARDING_PAYWALL_HREF =
   "/onboarding?mode=first_run&step=paywall&origin=onboarding";
 // First run is the short onboarding: the slides explaining SUPPRO and the
 // educational notice, then the evidence slides (HELPER_STEP_KEYS), the Premium
-// offer and account creation. No questions are asked. The full list above is
-// kept for "Retake questionnaire" in Settings.
+// offer and account creation. No questions are asked. The full list above
+// belongs to the retired questionnaire, which nothing in the app opens any more
+// (app/onboarding.jsx sends old links to the root).
 const SHORT_INTRO_STEP_KEYS = [
   "landing",
   "insightStacks",
@@ -268,6 +270,8 @@ const HELPER_CTA_LABELS = [
   "Almost there",
   "Show me my stack",
 ];
+// The example score has to fit inside its drawn dial.
+const LARGEST_DIAL_SCALE = 1.15;
 const ANNUAL_SUPPLEMENT_WASTE_GBP = 589;
 const REGION_TO_CURRENCY = {
   AE: "AED",
@@ -855,10 +859,12 @@ function EvidenceDial({ rating = 90 }) {
         />
       </Svg>
       <View style={styles.dialLabel}>
-        <Text style={styles.dialCaption}>Evidence Rating</Text>
+        <Text style={styles.dialCaption} maxFontSizeMultiplier={LARGEST_DIAL_SCALE}>
+          Evidence Rating
+        </Text>
         <View style={styles.dialScoreRow}>
-          <Text style={styles.dialScore}>{rating}</Text>
-          <Text style={styles.dialDenom}>/100</Text>
+          <Text style={styles.dialScore} maxFontSizeMultiplier={LARGEST_DIAL_SCALE}>{rating}</Text>
+          <Text style={styles.dialDenom} maxFontSizeMultiplier={LARGEST_DIAL_SCALE}>/100</Text>
         </View>
       </View>
     </View>
@@ -964,14 +970,18 @@ const RANK_ROWS_DATA = [
 ];
 
 function HelperRankRow({ rank, name, score }) {
+  const largeText = useLargeText();
   return (
     <View style={styles.helperRankRow}>
-      <View style={styles.helperRankTop}>
+      <View style={[styles.helperRankTop, largeText && styles.helperStacked]}>
         <View style={styles.helperRankBadge}>
-          <Text style={styles.helperRankNum}>#{rank}</Text>
+          <Text style={styles.helperRankNum} maxFontSizeMultiplier={1.2}>#{rank}</Text>
         </View>
-        <View style={styles.helperRankCopy}>
-          <Text style={styles.helperRankName} numberOfLines={1}>
+        <View style={largeText ? undefined : styles.helperRankCopy}>
+          <Text
+            style={styles.helperRankName}
+            numberOfLines={largeText ? undefined : 1}
+          >
             {name}
           </Text>
           <Text style={styles.helperRankSub}>Rank {rank} of 26</Text>
@@ -987,10 +997,11 @@ function HelperRankRow({ rank, name, score }) {
 }
 
 function HelperH3Content() {
+  const largeText = useLargeText();
   return (
     <>
-      <View style={styles.helperH3Header}>
-        <View style={styles.helperH3HeaderLeft}>
+      <View style={[styles.helperH3Header, largeText && styles.helperStacked]}>
+        <View style={largeText ? undefined : styles.helperH3HeaderLeft}>
           <Text style={styles.helperH3Title}>Cholesterol support</Text>
           <Text style={styles.helperH3Sub}>
             All supplements ranked for this benefit
@@ -1010,8 +1021,9 @@ function HelperH3Content() {
 }
 
 function HelperSourceRow({ children }) {
+  const largeText = useLargeText();
   return (
-    <View style={styles.helperSourceRow}>
+    <View style={[styles.helperSourceRow, largeText && styles.helperStacked]}>
       <Svg
         width={16}
         height={18}
@@ -1038,15 +1050,16 @@ function HelperSourceRow({ children }) {
           strokeLinecap="round"
         />
       </Svg>
-      <Text style={styles.helperSourceText}>{children}</Text>
+      <Text style={[styles.helperSourceText, largeText && styles.helperOwnLine]}>{children}</Text>
     </View>
   );
 }
 
 function HelperH4Content() {
+  const largeText = useLargeText();
   return (
     <>
-      <View style={styles.helperH4Header}>
+      <View style={[styles.helperH4Header, largeText && styles.helperStacked]}>
         <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
           <Path
             d="M 12 20 C 4 14 2 10 2 6.5 C 2 4 4 2 6.5 2 C 8.5 2 11 3.5 12 6 C 13 3.5 15.5 2 17.5 2 C 20 2 22 4 22 6.5 C 22 10 20 14 12 20 Z"
@@ -1063,11 +1076,17 @@ function HelperH4Content() {
             strokeLinejoin="round"
           />
         </Svg>
-        <View style={styles.helperH4TitleBlock}>
-          <Text style={styles.helperH4Title} numberOfLines={1}>
+        <View style={largeText ? undefined : styles.helperH4TitleBlock}>
+          <Text
+            style={styles.helperH4Title}
+            numberOfLines={largeText ? undefined : 1}
+          >
             Cardiovascular health
           </Text>
-          <Text style={styles.helperH4Sub} numberOfLines={1}>
+          <Text
+            style={styles.helperH4Sub}
+            numberOfLines={largeText ? undefined : 1}
+          >
             #1 in cardiovascular health
           </Text>
         </View>
@@ -1133,10 +1152,8 @@ export default function QuestionnaireScreen({ standalone = false } = {}) {
       ]);
       if (!mounted) return;
 
-      const nextMode =
-        requestedMode ??
-        savedDraft?.mode ??
-        (savedAnswers?.completedAt ? "retake" : "first_run");
+      // Answers or a draft left by the retired questionnaire never reopen it.
+      const nextMode = requestedMode ?? "first_run";
       const baseAnswers =
         nextMode === "retake"
           ? mergeStoredAnswers(createInitialAnswers(), savedAnswers)
@@ -2565,6 +2582,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   helperStatusText: {
+    flexShrink: 1,
     fontSize: 13,
     lineHeight: 18,
     fontFamily: typography.fontFamily.bodySemiBold,
@@ -2594,6 +2612,7 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   helperSymptomText: {
+    flexShrink: 1,
     fontSize: 14.5,
     lineHeight: 20,
     fontFamily: typography.fontFamily.bodyMedium,
@@ -2607,6 +2626,15 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
   },
   // H3 – Ranked stack
+  // At large text sizes these sit one under the other.
+  helperStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: 8,
+  },
+  helperOwnLine: {
+    flex: undefined,
+  },
   helperH3Header: {
     flexDirection: "row",
     alignItems: "flex-start",

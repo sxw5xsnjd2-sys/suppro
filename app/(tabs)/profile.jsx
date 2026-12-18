@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router, useLocalSearchParams } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -33,6 +35,7 @@ import {
 import { appTheme, spacing, typography } from "@/theme";
 import AccountIcon from "@/assets/icons/profile/account.svg";
 import SettingsIcon from "@/assets/icons/profile/settings.svg";
+import { pluralise } from "@src/lib/pluralise";
 
 function IoniconGlyph(name) {
   return function Glyph({ width, height, color }) {
@@ -44,10 +47,6 @@ const StackGlyph = IoniconGlyph("layers-outline");
 const PeopleGlyph = IoniconGlyph("people-outline");
 const AdherenceGlyph = IoniconGlyph("stats-chart-outline");
 const HealthGlyph = IoniconGlyph("pulse-outline");
-
-function pluralise(count, singular) {
-  return `${count} ${singular}${count === 1 ? "" : "s"}`;
-}
 
 function VisibilityPill({ subject, visibility }) {
   const isPublic = isPublicVisibility(visibility);
@@ -62,6 +61,7 @@ function VisibilityPill({ subject, visibility }) {
 const openPrivacy = () => router.push(ME_ROUTES.PRIVACY);
 
 function ProfileHeader({ accountId, profile, profileStatus }) {
+  const largeText = useLargeText();
   const handle = formatPublicUsername(profile?.username);
   const loading = profileStatus === "loading" && !profile;
   const failed = profileStatus === "error" && !profile;
@@ -122,11 +122,16 @@ function ProfileHeader({ accountId, profile, profileStatus }) {
         ) : null}
       </Pressable>
       <View style={styles.profileCopy}>
-        <Text style={styles.profileName} numberOfLines={1}>
+        <Text
+          style={styles.profileName}
+          numberOfLines={largeText && !handle ? undefined : 1}
+          adjustsFontSizeToFit={largeText && Boolean(handle)}
+          minimumFontScale={0.5}
+        >
           {title}
         </Text>
         {subtitle ? (
-          <Text style={styles.profileSubtitle} numberOfLines={3}>
+          <Text style={styles.profileSubtitle} numberOfLines={largeText ? undefined : 3}>
             {subtitle}
           </Text>
         ) : null}
@@ -161,6 +166,7 @@ function ProfileHeader({ accountId, profile, profileStatus }) {
 }
 
 function MeMenuRow({ item, showBorder }) {
+  const largeText = useLargeText();
   const IconComponent = item.Icon;
 
   return (
@@ -189,7 +195,7 @@ function MeMenuRow({ item, showBorder }) {
       <View style={styles.menuCopy}>
         <Text style={styles.menuLabel}>{item.label}</Text>
         {item.detail ? (
-          <Text style={styles.menuDetail} numberOfLines={1}>
+          <Text style={styles.menuDetail} numberOfLines={largeText ? undefined : 1}>
             {item.detail}
           </Text>
         ) : null}

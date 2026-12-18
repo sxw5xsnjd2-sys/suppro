@@ -169,6 +169,20 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function combineAbortSignals(first, second) {
+  if (!first) return second
+  if (typeof AbortSignal?.any === "function") return AbortSignal.any([first, second])
+  const controller = new AbortController()
+  for (const signal of [first, second]) {
+    if (signal.aborted) {
+      controller.abort(signal.reason)
+      break
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true })
+  }
+  return controller.signal
+}
+
 function isRetryableStatus(status) {
   return status === 502 || status === 503 || status === 504
 }
@@ -316,6 +330,7 @@ export async function lookupHealthcareApi({ barcode, config, fetchImpl, now = ()
   const provider = BARCODE_PROVIDERS.HEALTHCARE_API
   if (!config?.enabled || !config.apiKey) return { status: "skipped", provider }
 
+  let invalidPayload = false
   let sawUnavailable = null
   // Retailers are asked one at a time and the first match wins, so a scan
   // costs one request when the first retailer stocks the product.
@@ -347,7 +362,9 @@ export async function lookupHealthcareApi({ barcode, config, fetchImpl, now = ()
       if ([401, 402, 403, 429].includes(response.status)) break
       continue
     }
-    const product = mapHealthcareApiProduct(await readJson(response), {
+    const payload = await readJson(response)
+    if (!payload?.sku || !payload?.source_url || !payload?.name) invalidPayload = true
+    const product = mapHealthcareApiProduct(payload, {
       barcode,
       retailer,
       retrievedAt: now().toISOString(),
@@ -356,7 +373,7 @@ export async function lookupHealthcareApi({ barcode, config, fetchImpl, now = ()
     if (product) return { status: "found", provider, product }
   }
 
-  return sawUnavailable ? unavailable(provider, sawUnavailable) : { status: "not_found", provider }
+  return sawUnavailable ? unavailable(provider, sawUnavailable) : { status: "not_found", provider, measurementError: invalidPayload }
 }
 
 /* ----------------------------------------
@@ -376,6 +393,7 @@ export async function lookupGoUpc({ barcode, barcodeType = "", config, fetchImpl
   if (!response.ok) return unavailable(provider, statusCode(provider, response.status))
 
   const payload = await readJson(response)
+  if (!isPlainObject(payload)) return { status: "not_found", provider, measurementError: true }
   const product = isPlainObject(payload?.product) ? payload.product : null
   if (!product || (payload.code != null && !sameBarcode(String(payload.code), barcode, barcodeType))) return { status: "not_found", provider }
   const brand = trimString(product.brand)
@@ -429,6 +447,10 @@ export async function lookupEanSearch({ barcode, barcodeType = "", config, fetch
   if (!response.ok) return unavailable(provider, statusCode(provider, response.status))
 
   const payload = await readJson(response)
+  if (!Array.isArray(payload) || (payload.some((item) => item?.error) &&
+    !payload.some((item) => !item?.error || /(?:barcode|ean|product).*not found|no (?:product|barcode) found/i.test(String(item.error))))) {
+    return { status: "not_found", provider, measurementError: true }
+  }
   const product = Array.isArray(payload)
     ? payload.find((item) => isPlainObject(item) && !item.error) ?? null
     : null
@@ -472,7 +494,8 @@ export async function lookupOpenFoodFacts({ barcode, barcodeType = "", fetchImpl
   if (!response.ok) return unavailable(provider, statusCode(provider, response.status))
 
   const payload = await readJson(response)
-  if (payload?.status === 0 || !isPlainObject(payload?.product)) {
+  if (payload?.status !== 0 && !isPlainObject(payload?.product)) return { status: "not_found", provider, measurementError: true }
+  if (payload?.status === 0) {
     return { status: "not_found", provider }
   }
   const product = payload.product
@@ -525,7 +548,13 @@ export async function resolveBarcodeFromProviders({
   config,
   fetchImpl,
   purpose = "product",
-  logger = console,
+  logger = /** @type {{ log?: (...args: unknown[]) => void }} */ ({}),
+  now = () => (globalThis.performance?.now?.() ?? Date.now()),
+  // Optional AbortSignal (scan-barcode's resolve deadline): no provider is
+  // asked once it fires and requests in flight are aborted, so nothing runs
+  // on after the scan has been answered. Every provider not asked is
+  // "unavailable", never "not found".
+  signal = null,
 }) {
   const retail = isRetailBarcodeType(barcodeType)
   const order =
@@ -540,13 +569,33 @@ export async function resolveBarcodeFromProviders({
     // Open Food Facts only indexes retail EAN/UPC codes.
     if (name === BARCODE_PROVIDERS.OPEN_FOOD_FACTS && !retail) continue
     const adapter = ADAPTERS[name]
-    let outcome
-    try {
-      outcome = await adapter({ barcode, barcodeType, fetchImpl }, config)
-    } catch {
-      outcome = unavailable(name, `${name}_failed`)
+    // Measurement only (Phase 1): HTTP requests made, retries included, and
+    // the time each provider took. The lookup itself is unchanged.
+    let requests = 0
+    const countedFetch = (url, init = {}) => {
+      if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("aborted"))
+      requests += 1
+      return fetchImpl(url, signal ? { ...init, signal: combineAbortSignals(init.signal, signal) } : init)
     }
-    attempts.push({ provider: name, status: outcome.status, code: outcome.code ?? null })
+    const startedAt = now()
+    let outcome
+    if (signal?.aborted) {
+      outcome = unavailable(name, "deadline_exceeded")
+    } else {
+      try {
+        outcome = await adapter({ barcode, barcodeType, fetchImpl: countedFetch }, config)
+      } catch {
+        outcome = unavailable(name, `${name}_failed`)
+      }
+      if (signal?.aborted && outcome.status !== "found") outcome = unavailable(name, "deadline_exceeded")
+    }
+    attempts.push({
+      provider: name,
+      status: outcome.status,
+      code: outcome.measurementError ? "invalid_provider_response" : outcome.code ?? null,
+      durationMs: Math.max(0, Math.round(now() - startedAt)),
+      requests,
+    })
     if (outcome.status === "found") {
       logger.log?.("[barcode-providers] resolved", { attempts })
       return { status: "found", provider: name, product: outcome.product, attempts }

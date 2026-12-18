@@ -73,7 +73,7 @@ export async function uploadAndShowOwnProfilePhoto(accountId, base64) {
 /* ----------------------------------------
    Editing (Me tab)
 ----------------------------------------- */
-function showPickError(error) {
+export function showProfilePhotoPickError(error) {
   if (getProfilePhotoErrorKind(error) === PROFILE_PHOTO_ERROR_KINDS.PERMISSION) {
     Alert.alert("Allow photo access", getProfilePhotoErrorMessage(error), [
       { text: "Not now", style: "cancel" },
@@ -109,7 +109,7 @@ export function useProfilePhotoEditor({ accountId, hasProfile, onRequireUsername
       const picked = await pickProfilePhoto();
       if (picked) setPreview({ ...picked, saving: false, error: "" });
     } catch (error) {
-      showPickError(error);
+      showProfilePhotoPickError(error);
     } finally {
       pickingRef.current = false;
       setPicking(false);

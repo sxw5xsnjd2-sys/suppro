@@ -91,7 +91,7 @@ export const PRESET_METRICS = [
     key: "sleep",
     label: "Sleep duration",
     shortLabel: "Sleep",
-    description: "Total hours slept in your most recent sleep period.",
+    description: "Total hours slept in a day, naps included.",
     group: "Recovery",
     unit: "hours",
     max: 12,
@@ -408,6 +408,12 @@ export function isNumericMetric(item) {
   return isNumericTrackerType(item?.trackerType);
 }
 
+// Scores the member gives themselves (mood, stress, symptoms). Everything else
+// is measured: sleep, weight, blood pressure, glucose, training.
+export function isSubjectiveScoreMetric(item) {
+  return item?.trackerType === TRACKER_TYPES.SCALE;
+}
+
 export function isPresetMetricKey(key) {
   return Boolean(PRESET_METRICS_BY_KEY[key]);
 }
@@ -516,6 +522,19 @@ export function defaultEntryValue(item) {
   if (Number.isFinite(normalized.defaultValue)) return normalized.defaultValue;
   if (Number.isFinite(normalized.min)) return normalized.min;
   return 0;
+}
+
+// Rounds to whole minutes first, so 7.999 hours is 8h 0m and not 7h 60m.
+export function splitHours(value) {
+  const totalMinutes = Math.round(Number(value) * 60);
+  return { hours: Math.floor(totalMinutes / 60), minutes: totalMinutes % 60 };
+}
+
+// 7.25 is "7h 15m", 8 is "8h", 0.75 is "45m".
+export function formatHours(value) {
+  const { hours, minutes } = splitHours(value);
+  if (!hours && minutes) return `${minutes}m`;
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
 }
 
 function trimTrailingZeros(value) {

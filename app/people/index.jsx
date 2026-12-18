@@ -5,12 +5,13 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text,
   View,
 } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router, useFocusEffect } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
+import { useLargeText } from "@/components/common/layout/useLargeText";
 import {
   AppButton,
   AppTextInput,
@@ -37,6 +38,7 @@ import { appTheme, spacing, typography } from "@/theme";
 const IDLE_SEARCH = { status: "idle", query: "", results: [], error: null };
 
 function PersonRow({ person }) {
+  const largeText = useLargeText();
   const handle = formatPublicUsername(person.username);
   const stackLabel = person.hasPublicStack ? "Stack shared" : "Stack private";
 
@@ -55,13 +57,22 @@ function PersonRow({ person }) {
           imageUrl={person.avatarUrl}
           size={44}
         />
-        <Text style={styles.personHandle} numberOfLines={1}>
-          {handle}
-        </Text>
-        <StatusPill
-          tone={person.hasPublicStack ? "success" : "neutral"}
-          label={stackLabel}
-        />
+        <View style={[styles.personDetails, largeText && styles.personDetailsStacked]}>
+          <Text
+            style={[styles.personHandle, largeText && styles.personHandleStacked]}
+            // A username has no spaces to break at, so it shrinks to fit.
+            numberOfLines={1}
+            adjustsFontSizeToFit={largeText}
+            minimumFontScale={0.4}
+          >
+            {handle}
+          </Text>
+          <StatusPill
+            tone={person.hasPublicStack ? "success" : "neutral"}
+            label={stackLabel}
+            style={largeText ? null : styles.personBadge}
+          />
+        </View>
         <Ionicons
           name="chevron-forward"
           size={18}
@@ -298,6 +309,27 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
+  },
+  personDetails: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+  },
+  // At large text sizes the badge goes under the username.
+  personDetailsStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: spacing.xs,
+  },
+  // The badge starts at the top of whatever it's in; here it belongs level
+  // with the username.
+  personBadge: {
+    alignSelf: "center",
+  },
+  personHandleStacked: {
+    flex: 0,
   },
   personHandle: {
     flex: 1,

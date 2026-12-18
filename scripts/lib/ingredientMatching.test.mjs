@@ -18,7 +18,7 @@ function loadIngredientMatchingHelpers() {
     "utf8",
   );
   const transformed = source
-    .replace(/import\s+\{[\s\S]*?\}\s+from\s+"@\/features\/supplements\/doseNormalization";\n/u, "")
+    .replace(/import\s+\{[\s\S]*?\}\s+from\s+"(?:@\/features\/supplements\/doseNormalization|\.\.\/supplements\/doseNormalization\.js)";\n/u, "")
     .replace(/^export function /gm, "function ");
 
   return new Function(

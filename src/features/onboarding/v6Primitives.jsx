@@ -1,11 +1,6 @@
-import React from "react";
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import React, { useEffect, useRef } from "react";
+import { Animated, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { LinearGradient } from "expo-linear-gradient";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import Svg, {
@@ -37,9 +32,45 @@ export const onboardingV6 = {
   sidePadding: 24,
 };
 
+const PROGRESS_ANIMATION_MS = 320;
+
+// The bar glides to its new length when one screen moves through several
+// steps. It starts at its current length, so opening a screen doesn't animate.
+function AnimatedProgressFill({ progress }) {
+  const value = useRef(new Animated.Value(progress)).current;
+
+  useEffect(() => {
+    const animation = Animated.timing(value, {
+      toValue: progress,
+      duration: PROGRESS_ANIMATION_MS,
+      useNativeDriver: false, // width can't use the native driver
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [progress, value]);
+
+  return (
+    <Animated.View
+      style={[
+        styles.progressFill,
+        {
+          width: value.interpolate({
+            inputRange: [0, 1],
+            outputRange: ["0%", "100%"],
+          }),
+        },
+      ]}
+    />
+  );
+}
+
 export function OnboardingShell({
   children,
   progress = 0,
+  animateProgress = false,
+  // Replaces the space below the footer, e.g. while the keyboard covers the
+  // home indicator.
+  footerBottomSpace,
   showTopBar = true,
   showBack = true,
   onBack,
@@ -52,7 +83,8 @@ export function OnboardingShell({
   const insets = useSafeAreaInsets();
   const clampedProgress = Math.max(0, Math.min(1, progress));
   const bodyTopPadding = showTopBar ? 18 : 0;
-  const footerBottomPadding = Math.max(insets.bottom + 16, 32);
+  const footerBottomPadding =
+    footerBottomSpace ?? Math.max(insets.bottom + 16, 32);
 
   return (
     <View style={styles.screen}>
@@ -85,12 +117,16 @@ export function OnboardingShell({
           )}
 
           <View style={styles.progressTrack}>
-            <View
-              style={[
-                styles.progressFill,
-                { width: `${Math.max(2, clampedProgress * 100)}%` },
-              ]}
-            />
+            {animateProgress ? (
+              <AnimatedProgressFill progress={Math.max(0.02, clampedProgress)} />
+            ) : (
+              <View
+                style={[
+                  styles.progressFill,
+                  { width: `${Math.max(2, clampedProgress * 100)}%` },
+                ]}
+              />
+            )}
           </View>
           <View style={styles.progressEndSpacer} />
         </View>
@@ -153,11 +189,12 @@ export function QuestionHero({ title, subtitle, centered = false, children }) {
   );
 }
 
-export function OnboardingCTA({ label, onPress, disabled = false, style }) {
+export function OnboardingCTA({ label, onPress, disabled = false, style, accessibilityHint }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityHint={accessibilityHint}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
@@ -568,7 +605,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   ctaShell: {
-    height: 54,
+    minHeight: 54,
     borderRadius: 14,
     shadowColor: "#5C3FA8",
     shadowOffset: { width: 0, height: 6 },
@@ -577,7 +614,9 @@ const styles = StyleSheet.create({
     elevation: 5,
   },
   ctaGradient: {
-    flex: 1,
+    flexGrow: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
@@ -587,6 +626,8 @@ const styles = StyleSheet.create({
     borderTopColor: "rgba(255,255,255,0.6)",
   },
   ctaText: {
+    flexShrink: 1,
+    textAlign: "center",
     fontSize: 16,
     lineHeight: 20,
     fontFamily: typography.fontFamily.bodyBold,
@@ -600,7 +641,8 @@ const styles = StyleSheet.create({
     opacity: 0.35,
   },
   ghostButton: {
-    height: 54,
+    minHeight: 54,
+    paddingHorizontal: 12,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: onboardingV6.border,

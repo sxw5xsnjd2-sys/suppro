@@ -193,6 +193,28 @@ test("native intents keep compatibility deep links available to route files", as
   assert.equal(nativeIntent.redirectSystemPath({ path: metricLink }), metricLink);
 });
 
+test("shared Stack links open the profile from the app scheme or the website, and nothing else does", async () => {
+  const { redirectSystemPath } = await loadSourceModule("../../app/+native-intent.js");
+  const id = "b598f788-4091-4c7c-a978-f116310e2e4b";
+  for (const path of [
+    `suppro://people/${id}`,
+    `suppro://people/${id.toUpperCase()}?utm_source=x#top`,
+    `https://www.suppro.co.uk/people/${id}`,
+    `https://suppro.co.uk/people/${id}/`,
+    `/people/${id}`,
+  ]) {
+    assert.equal(redirectSystemPath({ path }), `/people/${id}`, path);
+  }
+  for (const path of [
+    "suppro://people/not-an-id",
+    `suppro://people/${id}/extra`,
+    `https://evil.example/people/${id}`,
+  ]) {
+    assert.equal(redirectSystemPath({ path }), "/people", path);
+  }
+  assert.equal(redirectSystemPath({ path: "suppro://people" }), "suppro://people");
+});
+
 test("Rankings content remains and hidden Health and Stats routes hand off to Me", () => {
   const rankings = readFileSync(
     new URL("../../app/(tabs)/rankings.jsx", import.meta.url),

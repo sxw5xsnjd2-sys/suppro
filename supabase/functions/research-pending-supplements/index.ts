@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { enqueueProductScoreRefreshForSupplement } from "../_shared/product-score-refresh.ts";
+import { createAiUsageLedger } from "../_shared/ai-usage-ledger.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -190,6 +191,10 @@ function jsonResponse(data: unknown, status = 200) {
   });
 }
 
+// Usage ledger (Phase 1): operator research, not linked to any member. Each
+// attempt is a separate provider request, so each is recorded.
+const researchUsage = createAiUsageLedger({ adminSupabase, operator: true });
+
 async function openAiFetchWithRetry(
   url: string,
   options: RequestInit,
@@ -198,7 +203,10 @@ async function openAiFetchWithRetry(
   let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      const response = await fetch(url, options);
+      const response = await researchUsage.fetch(url, options, {
+        feature: "ingredient_research",
+        requestedModel: openAiModel,
+      });
       if (
         response.ok ||
         ![408, 409, 429, 500, 502, 503, 504].includes(response.status)

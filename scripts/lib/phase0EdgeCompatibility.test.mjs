@@ -40,11 +40,19 @@ after(() => {
 
 let generation = 0;
 async function handler(name, user = { id: fixtureUser }) {
+  const permissions = { allowed: true };
+  // The shared NIH guard (migration 20261214180000): open by default.
+  const nihGuard = { allowed: true, reason: "ok" };
+  const catalogue = { written: true, scoringHangs: false };
   const calls = [];
   admin = {
     auth: { getUser: async () => ({ data: { user }, error: null }) },
     from(table) {
       calls.push({ table });
+      if (table === "ai_permissions") {
+        const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: { policy_version: 1, allowed: permissions.allowed } }) };
+        return query;
+      }
       if (table === "supplements") return { select: () => ({ in: () => ({ limit: async () => ({ data: [{ id: "mineral", name: "Catalogue fixture" }] }) }) }) };
       if (table === "account_entitlement_cache") return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }), upsert: async () => ({}) };
       if (table === "supplement_product_source_links") return { upsert: async (rows) => { calls.push({ links: rows }); return {}; } };
@@ -54,12 +62,17 @@ async function handler(name, user = { id: fixtureUser }) {
     rpc(rpc, args) {
       calls.push({ rpc, args });
       if (rpc === "enforce_edge_function_quota") return { single: async () => ({ data: { allowed: true } }) };
+      if (rpc === "reserve_external_api_requests") {
+        return { single: async () => ({ data: { ...nihGuard, retry_after_seconds: nihGuard.allowed ? null : 300, consecutive_failures: 0 }, error: null }) };
+      }
+      if (rpc === "record_external_api_outcome") return { single: async () => ({ data: { open_until: null, consecutive_failures: 0 }, error: null }) };
       if (rpc === "persist_scan_catalogue_product") return Promise.resolve({ data: {
-        written: true, productId: "fixture-product", createdProduct: true, ingredientsText: args.p_data.ingredientsText,
+        written: catalogue.written, productId: "fixture-product", createdProduct: true, ingredientsText: args.p_data.ingredientsText,
         linkedIngredientCount: args.p_data.linkLabelIngredients ? args.p_data.activeIngredients.length : 0,
         master: { display_name: args.p_name, active_ingredients_json: args.p_data.activeIngredients, verification_status: args.p_source === "dsld" ? "dsld_verified" : "go_upc_unverified" },
       } });
-      if (rpc === "enqueue_product_score_refresh") return Promise.resolve({});
+      if (rpc === "enqueue_product_score_refresh") return catalogue.scoringHangs ? new Promise(() => {}) : Promise.resolve({});
+      if (rpc === "claim_product_score_refresh") return Promise.resolve({ data: [] });
       throw new Error("Unexpected RPC " + rpc);
     },
   };
@@ -68,15 +81,26 @@ async function handler(name, user = { id: fixtureUser }) {
   await import(`../../supabase/functions/${name}/index.ts?fixture=${++generation}`);
   const serve = installed;
   return {
-    calls, network,
+    calls, network, permissions, nihGuard, catalogue,
     async send(payload, auth = "fixture-member", headers = {}) {
       const response = await serve(new Request("https://edge.invalid", {
-        method: "POST", headers: { Authorization: "Bearer " + auth, "Content-Type": "application/json", ...headers }, body: JSON.stringify(payload),
+        method: "POST", headers: { Authorization: "Bearer " + auth, "Content-Type": "application/json", ...(payload.privacyVersion ? { "x-suppro-ai-privacy": String(payload.privacyVersion) } : {}), ...headers }, body: JSON.stringify(payload),
       }));
       return { status: response.status, body: await response.json() };
     },
   };
 }
+
+test("a member's DSLD save is not re-checked against NIH while the shared NIH guard refuses", async () => {
+  const edge = await handler("persist-go-upc-product");
+  edge.nihGuard.allowed = false;
+  edge.nihGuard.reason = "circuit_open";
+  const answer = await edge.send({ source: "dsld", dsldId: 42, barcode, barcodeType: "ean13" });
+  assert.deepEqual(answer, { status: 200, body: { persisted: false, code: "dsld_label_unverified" } });
+  assert.deepEqual(edge.network, [], "no NIH request");
+  assert.ok(edge.calls.some((c) => c.rpc === "reserve_external_api_requests" && c.args.p_requests === 1));
+  assert.equal(edge.calls.some((c) => c.rpc === "persist_scan_catalogue_product"), false);
+});
 
 test("released barcode clients receive a normal miss and old member submissions remain displayable", async () => {
   const retired = await handler("search-barcode-with-openai");
@@ -135,6 +159,37 @@ test("a provider label saved by scan-barcode is linked for Add to Stack with its
   assert.deepEqual(edge.network, []);
 });
 
+test("a saved product is scored in the background: the save never waits, and protected records aren't rescored", async () => {
+  const edge = await handler("persist-go-upc-product");
+  const kept = [];
+  globalThis.EdgeRuntime = { waitUntil: (promise) => kept.push(promise) };
+  const save = () => edge.send({
+    source: "go_upc", barcode, barcodeType: "ean13", productName: "Zinc fixture",
+    ingredientsText: "Zinc 25 mg", onBehalfOfUserId: fixtureUser,
+  }, "fixture-service", { apikey: "fixture-service" });
+  const scoringCalls = () => edge.calls.filter((c) => /score_refresh/u.test(c.rpc ?? "")).map((c) => c.rpc);
+  try {
+    edge.catalogue.scoringHangs = true;
+    const answer = await save();
+    assert.equal(answer.status, 200, "answered while scoring is stuck");
+    assert.equal(answer.body.productId, "fixture-product");
+    assert.deepEqual(scoringCalls(), ["enqueue_product_score_refresh"]);
+    assert.equal(kept.length, 1, "the runtime is asked to let it finish");
+
+    edge.catalogue.scoringHangs = false;
+    assert.deepEqual((await save()).body, answer.body, "the same answer either way");
+    await kept[1];
+    assert.deepEqual(scoringCalls().slice(1), ["enqueue_product_score_refresh", "claim_product_score_refresh"]);
+    assert.equal(edge.calls.find((c) => c.rpc === "claim_product_score_refresh").args.p_product_id, "fixture-product");
+
+    edge.catalogue.written = false;
+    assert.equal((await save()).body.preservedHigherQualityExisting, true);
+    assert.equal(scoringCalls().length, 3);
+  } finally {
+    delete globalThis.EdgeRuntime;
+  }
+});
+
 test("ingredient text that came from AI research is stored for display but never linked", async () => {
   const edge = await handler("persist-go-upc-product");
   const answer = await edge.send({
@@ -172,7 +227,7 @@ test("federated search only persists a provider match and attributes the save an
   assert.equal(link.source_metadata.verificationStatus, "go_upc_unverified");
 });
 
-test("Premium chat and summary support historical bodies, protected context, native refusals and subscription outages", async () => {
+test("Premium chat and summary gate consent, restrict context and preserve native refusals and subscription outages", async () => {
   const edge = await handler("ai-supplement");
   let entitlement = "free";
   let message = { content: JSON.stringify({ decision: "answer", reply: "Your sleep reading is in your tracked data." }) };
@@ -190,24 +245,80 @@ test("Premium chat and summary support historical bodies, protected context, nat
   };
   const historical = { mode: "chat", question: "How has my sleep changed?", conversation: [{ role: "assistant", content: "Earlier fixture" }],
     stats: { evidenceCatalog: { bySupplement: { fake: "Old app catalogue" } }, supplements: [{ name: "Member fixture", daysOfWeek: [0] }] } };
-  assert.equal((await edge.send(historical)).status, 403);
+  const current = { ...historical, privacyVersion: 1, stats: { ...historical.stats,
+    healthEntries: [{ type: "sleep", date: "2026-12-12", value: 6, note: "PRIVATE APPLE HEALTH" }] } };
+  assert.equal((await edge.send(historical)).body.code, "ai_privacy_update_required");
+  assert.equal((await edge.send(current)).status, 403);
   entitlement = "outage";
-  const unavailable = await edge.send(historical);
+  const unavailable = await edge.send(current);
   assert.equal(unavailable.status, 503);
   assert.doesNotMatch(JSON.stringify(unavailable.body), /personal detail/);
   assert.equal(count, 0);
   entitlement = "premium";
-  assert.equal((await edge.send(historical)).body.decision, "answer");
+  edge.permissions.allowed = false;
+  assert.equal((await edge.send(current)).body.code, "ai_permission_required");
+  assert.equal(count, 0);
+  edge.permissions.allowed = true;
+  assert.equal((await edge.send(current)).body.decision, "answer");
+  assert.doesNotMatch(JSON.stringify(model.messages), /PRIVATE APPLE HEALTH/);
   assert.doesNotMatch(JSON.stringify(model.messages.filter((m) => m.role === "system")), /Member fixture|Earlier fixture|Catalogue fixture/);
   assert.doesNotMatch(JSON.stringify(model.messages), /Old app catalogue/);
   assert.match(JSON.stringify(model.messages), /Catalogue fixture/);
   message = { refusal: "Fixture refusal", content: JSON.stringify({ decision: "answer", reply: "This text must be discarded" }) };
-  const refusal = await edge.send({ ...historical, question: "Should I stop my prescription?" });
+  const refusal = await edge.send({ ...current, question: "Should I stop my prescription?" });
   assert.equal(refusal.body.decision, "refuse");
   assert.doesNotMatch(refusal.body.reply, /discarded/);
-  const refusedSummary = await edge.send({ generatedForDate: "2026-12-12", stats: {} });
+  const refusedSummary = await edge.send({ privacyVersion: 1, generatedForDate: "2026-12-12", stats: {} });
   assert.match(refusedSummary.body.summary, /safe summary/);
   message = { content: JSON.stringify({ summary: "A fixture daily summary", recommendations: [] }) };
-  assert.deepEqual((await edge.send({ generatedForDate: "2026-12-12", stats: { adherence: { score: 0 } } })).body, { summary: "A fixture daily summary", recommendations: [] });
+  assert.deepEqual((await edge.send({ privacyVersion: 1, generatedForDate: "2026-12-12", stats: { adherence: { score: 0 } } })).body, { summary: "A fixture daily summary", recommendations: [] });
+  edge.permissions.allowed = false;
+  const beforeWithdrawal = count;
+  assert.equal((await edge.send(current)).body.code, "ai_permission_required");
+  assert.equal(count, beforeWithdrawal);
   assert.equal(edge.calls.filter((c) => c.table === "supplements").length, 1);
+});
+
+test("barcode entry point gates background contributions even when a legacy caller requests measurement", async () => {
+  const input = { action: "begin", barcode, barcodeType: "ean13", operationId: "b0000000-0000-4000-8000-000000000003", measurement: true };
+  try {
+    for (const enabled of ["false", "true"]) {
+      settings.AGGREGATE_MEASUREMENT_ENABLED = enabled;
+      const edge = await handler("scan-barcode");
+      const writes = [];
+      let pref = false;
+      const { from, rpc } = admin;
+      admin.from = (table) => {
+        if (table === "supplement_products_master") return { select: () => ({ in: () => ({ limit: async () => ({ data: [] }) }) }) };
+        if (table === "measurement_preferences") {
+          const query = { select: () => query, eq: (_, id) => {
+            assert.equal(id, fixtureUser);
+            return query;
+          }, abortSignal: () => query, maybeSingle: async () => ({ data: { enabled: pref } }) };
+          return query;
+        }
+        return from(table);
+      };
+      admin.rpc = (name, args) => {
+        if (name === "admit_monthly_usage") return Promise.resolve({ data: { status: "reserved" } });
+        if (name === "add_measurement_counters") return { abortSignal: async () => { writes.push(args); } };
+        return rpc(name, args);
+      };
+      transport = async () => Response.json({ subscriber: { entitlements: {} } });
+      for (const choice of [false, true, false]) {
+        pref = choice;
+        const reply = await edge.send(input);
+        assert.equal(reply.status, 200);
+        assert.equal(reply.body.status, "reserved");
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(writes.length, Number(enabled === "true"));
+      if (writes.length) assert.deepEqual(writes[0], { p_rows: [
+        { metric: "begins", cohort: "all", bucket: "admitted", amount: 1 },
+        { metric: "catalogue", cohort: "all", bucket: "not_found", amount: 1 },
+      ] });
+    }
+  } finally {
+    delete settings.AGGREGATE_MEASUREMENT_ENABLED;
+  }
 });

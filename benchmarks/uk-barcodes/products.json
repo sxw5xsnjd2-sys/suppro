@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "_readme": "Ground truth for the UK supplement barcode benchmark. Add entries only with `npm run benchmark:uk -- add <entry.json>` (it validates the entry and assigns the held-out split). Every entry must come from a genuine label or the manufacturer's own published information. See README.md.",
+  "products": []
+}

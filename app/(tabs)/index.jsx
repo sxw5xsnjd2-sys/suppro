@@ -1,5 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View, Text, StyleSheet, Pressable } from "react-native";
+import { AI_PRIVACY_VERSION, loadAiPermissions, useAiPermissionChanges } from "@/features/privacy/aiPermissions";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { View, StyleSheet, Pressable } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -48,6 +51,7 @@ const AI_SUMMARY_WINDOW_DAYS = 30;
 const AI_SUMMARY_ACCENT = appTheme.tabBar.scanButtonShadowColor;
 
 function EmptyState() {
+  const largeText = useLargeText();
   const { requireSubscriptionAccess } = useSubscriptionAccess();
 
   return (
@@ -59,7 +63,7 @@ function EmptyState() {
 
       <View style={emptyStateStyles.divider} />
 
-      <View style={emptyStateStyles.actionsRow}>
+      <View style={[emptyStateStyles.actionsRow, largeText && emptyStateStyles.actionsStacked]}>
         <Pressable
           onPress={() => {
             if (!requireSubscriptionAccess("scanner")) {
@@ -70,6 +74,7 @@ function EmptyState() {
           }}
           style={({ pressed }) => [
             emptyStateStyles.action,
+            largeText && emptyStateStyles.actionStacked,
             pressed && emptyStateStyles.actionPressed,
           ]}
         >
@@ -86,7 +91,7 @@ function EmptyState() {
           />
         </Pressable>
 
-        <View style={emptyStateStyles.verticalDivider} />
+        <View style={largeText ? emptyStateStyles.actionDivider : emptyStateStyles.verticalDivider} />
 
         <Pressable
           onPress={() => {
@@ -98,6 +103,7 @@ function EmptyState() {
           }}
           style={({ pressed }) => [
             emptyStateStyles.action,
+            largeText && emptyStateStyles.actionStacked,
             pressed && emptyStateStyles.actionPressed,
           ]}
         >
@@ -160,6 +166,18 @@ const emptyStateStyles = StyleSheet.create({
     paddingVertical: spacing.lg,
     paddingHorizontal: spacing.md,
   },
+  actionsStacked: {
+    flexDirection: "column",
+  },
+  actionStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+  },
+  actionDivider: {
+    height: 1,
+    backgroundColor: appTheme.colors.borderSubtle,
+  },
   verticalDivider: {
     width: 1,
     backgroundColor: appTheme.colors.borderSubtle,
@@ -172,6 +190,7 @@ const emptyStateStyles = StyleSheet.create({
     fontFamily: typography.fontFamily.headingSemiBold,
     color: appTheme.colors.textStrong,
     textAlign: "center",
+    flexShrink: 1,
   },
 });
 
@@ -281,6 +300,7 @@ function parseAiSummaryCache(raw) {
       return null;
     }
     return {
+      privacyVersion: parsed.privacyVersion,
       accountId: typeof parsed.accountId === "string" ? parsed.accountId : null,
       generatedForDate: parsed.generatedForDate,
       generatedAt:
@@ -385,8 +405,10 @@ function AISummaryFrame({ children, onPress, ...accessibilityProps }) {
 }
 
 function AISummaryHeading({ trailing = null }) {
+  const largeText = useLargeText();
+
   return (
-    <View style={styles.aiSummaryHeader}>
+    <View style={[styles.aiSummaryHeader, largeText && styles.aiSummaryHeaderStacked]}>
       <View style={styles.aiSummaryTitleRow}>
         <View style={styles.aiSummaryIcon}>
           <Ionicons name="sparkles" size={14} color={AI_SUMMARY_ACCENT} />
@@ -515,6 +537,7 @@ function SupplementRow({
   onLongPress,
   onEditPress,
 }) {
+  const largeText = useLargeText();
   const evidence = getEvidenceDisplay(score);
   const isCustomSupplement = isCustomTrackedSupplement(supplement);
   const dueTime = formatDueTime(supplement);
@@ -564,15 +587,21 @@ function SupplementRow({
         </Pressable>
       </View>
 
-      <View style={[styles.supplementRow, taken && styles.supplementRowTaken]}>
-        <View style={styles.supplementCopy}>
-          <View style={styles.supplementNameRow}>
+      <View
+        style={[
+          styles.supplementRow,
+          largeText && styles.supplementRowStacked,
+          taken && styles.supplementRowTaken,
+        ]}
+      >
+        <View style={[styles.supplementCopy, largeText && styles.supplementCopyStacked]}>
+          <View style={[styles.supplementNameRow, largeText && styles.supplementNameRowStacked]}>
             <Text
               style={[
                 styles.supplementName,
                 taken && styles.supplementNameTaken,
               ]}
-              numberOfLines={1}
+              numberOfLines={largeText ? undefined : 1}
             >
               {supplement.name}
             </Text>
@@ -581,13 +610,13 @@ function SupplementRow({
 
           <Text
             style={[styles.supplementMeta, taken && styles.supplementMetaTaken]}
-            numberOfLines={1}
+            numberOfLines={largeText ? undefined : 1}
           >
             {metaLabel}
           </Text>
         </View>
 
-        <View style={styles.supplementActions}>
+        <View style={[styles.supplementActions, largeText && styles.supplementActionsStacked]}>
           {supplement.dose ? (
             <Text style={[styles.doseText, taken && styles.doseTextTaken]}>
               {supplement.dose.trim()}
@@ -619,6 +648,7 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
   const healthEntries = useHealthStore((s) => getEffectiveEntries(s));
   const healthMetrics = useHealthStore((s) => s.metrics);
   const [today, setToday] = useState(() => toISODate(new Date()));
+  const privacyRevision = useAiPermissionChanges((state) => state.revision);
   const [aiSummaryText, setAiSummaryText] = useState("");
   const [, setAiSummaryRecommendations] = useState([]);
   const [aiSummaryGeneratedAt, setAiSummaryGeneratedAt] = useState(null);
@@ -928,14 +958,6 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
         lowPercent: aiEvidenceDistribution.low,
         unknownTakenDoses: aiEvidenceDistribution.unknown,
       },
-      metrics: {
-        improvedCount: aiMetricImprovement.improvedCount,
-        stableCount: aiMetricImprovement.stableCount,
-        declinedCount: aiMetricImprovement.declinedCount,
-        textCount: aiMetricImprovement.textCount,
-        topDeclining: aiTrendHighlights.topDeclining,
-        topImproving: aiTrendHighlights.topImproving,
-      },
       consistency: {
         weakestDay: aiWeakestDay,
         weakestTimeOfDay: aiWeakestTimeOfDay,
@@ -948,8 +970,6 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
       aiCurrentSummary,
       aiEvidenceScore,
       aiEvidenceDistribution,
-      aiMetricImprovement,
-      aiTrendHighlights,
       aiWeakestDay,
       aiWeakestTimeOfDay,
     ]
@@ -961,14 +981,15 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
         adherence: aiSummaryInput.adherence,
         evidence: aiSummaryInput.evidence,
         metrics: {
-          ...aiSummaryInput.metrics,
-          topDecliningLabels: aiSummaryInput.metrics.topDeclining.map(
-            (item) => item.label
-          ),
+          declinedCount: aiMetricImprovement.declinedCount,
+          improvedCount: aiMetricImprovement.improvedCount,
+          topDecliningLabels: aiTrendHighlights.topDeclining.map((item) => item.label),
         },
       }),
-    [aiSummaryInput]
+    [aiSummaryInput, aiMetricImprovement, aiTrendHighlights]
   );
+  const localSummary = useRef(aiFallbackSummary);
+  localSummary.current = aiFallbackSummary;
 
   const aiSummaryGeneratedLabel = useMemo(() => {
     if (!aiSummaryGeneratedAt) return null;
@@ -990,12 +1011,23 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
       // Only this account's summary: sign-out clears the cache, and a record
       // left by another account (or an older one without an account) is
       // ignored rather than shown.
+      const enabled = await loadAiPermissions(accountId).then((permissions) => permissions.has("summary"), () => false);
+      if (cancelled || useAccountAccessStore.getState().accountId !== accountId) return;
+      if (!enabled) {
+        setAiSummaryText(localSummary.current.summary);
+        setAiSummaryRecommendations(localSummary.current.recommendations);
+        setAiSummaryGeneratedAt(today);
+        setAiSummarySource("fallback");
+        setAiSummaryLoading(false);
+        return;
+      }
       const cachedRaw = await AsyncStorage.getItem(AI_SUMMARY_CACHE_KEY);
       const cached = cachedRaw ? parseAiSummaryCache(cachedRaw) : null;
       if (
         cached &&
         accountId &&
         cached.accountId === accountId &&
+        cached.privacyVersion === AI_PRIVACY_VERSION &&
         cached.generatedForDate === today &&
         typeof cached.summary === "string" &&
         cached.summary.trim()
@@ -1046,10 +1078,17 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${accessToken}`,
+              "x-suppro-ai-privacy": String(AI_PRIVACY_VERSION),
             },
             body: JSON.stringify({
               generatedForDate: today,
-              stats: aiSummaryInput,
+              privacyVersion: AI_PRIVACY_VERSION,
+              stats: {
+                analysisWindowDays: aiSummaryInput.analysisWindowDays,
+                adherence: aiSummaryInput.adherence,
+                evidence: aiSummaryInput.evidence,
+                consistency: aiSummaryInput.consistency,
+              },
             }),
           }
         );
@@ -1081,11 +1120,12 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
           generatedForDate: today,
           generatedAt: new Date().toISOString(),
           source: "openai",
+          privacyVersion: AI_PRIVACY_VERSION,
           summary: normalized.summary,
           recommendations:
             normalized.recommendations.length > 0
               ? normalized.recommendations
-              : aiFallbackSummary.recommendations,
+              : localSummary.current.recommendations,
         };
         if (!cancelled) {
           setAiSummaryText(record.summary);
@@ -1108,8 +1148,8 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
           generatedForDate: today,
           generatedAt: new Date().toISOString(),
           source: "fallback",
-          summary: aiFallbackSummary.summary,
-          recommendations: aiFallbackSummary.recommendations,
+          summary: localSummary.current.summary,
+          recommendations: localSummary.current.recommendations,
         };
         if (!cancelled) {
           setAiSummaryText(fallbackRecord.summary);
@@ -1134,7 +1174,7 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
     return () => {
       cancelled = true;
     };
-  }, [accountId, aiFallbackSummary, aiSummaryInput, isFocused, today]);
+  }, [accountId, aiSummaryInput, isFocused, privacyRevision, today]);
 
   useEffect(() => {
     setAiSummaryExpanded(false);
@@ -1142,7 +1182,7 @@ const PremiumAISummary = React.memo(function PremiumAISummary({
 
   return (
     <AISummaryCard
-      summary={aiSummaryText}
+      summary={aiSummarySource === "fallback" ? aiFallbackSummary.summary : aiSummaryText}
       loading={aiSummaryLoading}
       expanded={aiSummaryExpanded}
       onToggleExpanded={() => setAiSummaryExpanded((prev) => !prev)}
@@ -1324,6 +1364,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: spacing.sm,
   },
+  aiSummaryHeaderStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+  },
   aiSummaryTitleRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1344,6 +1388,7 @@ const styles = StyleSheet.create({
     color: appTheme.colors.textPrimary,
     textTransform: "uppercase",
     letterSpacing: 0.4,
+    flexShrink: 1,
   },
   aiSummaryMeta: {
     fontSize: 12,
@@ -1409,7 +1454,9 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 4,
     minHeight: 34,
+    maxWidth: "100%",
     paddingHorizontal: 14,
+    paddingVertical: 4,
     borderRadius: 17,
     backgroundColor: appTheme.colors.textPrimary,
   },
@@ -1417,6 +1464,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: typography.fontFamily.bodySemiBold,
     color: "#FFFFFF",
+    flexShrink: 1,
   },
   scheduleList: {
     marginBottom: 8,
@@ -1455,12 +1503,29 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
+  // Large text: the name takes the full width, with the dose and the tick
+  // underneath.
+  supplementRowStacked: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: 10,
+  },
   supplementRowTaken: {
     opacity: 0.88,
   },
   supplementCopy: {
     flex: 1,
     minWidth: 0,
+  },
+  supplementCopyStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+  },
+  supplementNameRowStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: 6,
   },
   supplementNameRow: {
     flexDirection: "row",
@@ -1493,7 +1558,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginLeft: spacing.md,
   },
+  supplementActionsStacked: {
+    justifyContent: "space-between",
+    marginLeft: 0,
+  },
   doseText: {
+    flexShrink: 1,
     fontSize: 16,
     fontFamily: typography.fontFamily.bodySemiBold,
     color: "#6D7782",

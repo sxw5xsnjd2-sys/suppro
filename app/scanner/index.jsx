@@ -7,15 +7,17 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text, TextInput } from "@/components/common/ui/AppText";
 import { Ionicons } from "@expo/vector-icons";
 import { useIsFocused } from "@react-navigation/native";
 import { router, useLocalSearchParams } from "expo-router";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
 import { useSubscriptionAccess } from "@/features/subscriptions/useSubscriptionAccess";
+import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
+import { confirmAiPermissionBeforeStart } from "@/features/privacy/aiPermissions";
 import {
   describeProductAddition,
   formatScanAllowanceLabel,
@@ -139,7 +141,12 @@ async function saveUsableScanHistory({
 // opening it again, so a barcode still in view doesn't reopen it at once.
 const SCAN_LIMIT_PAYWALL_PAUSE_MS = 4000;
 
+// The words share one screen with the camera frame and can't scroll, so they
+// grow to 1.6 times their size and the frame gives up some height.
+const LARGEST_OVERLAY_SCALE = 1.6;
+
 export default function ScannerScreen() {
+  const largeText = useLargeText();
   const {
     openSubscriptionPaywall,
     refreshAccountAccess,
@@ -162,6 +169,9 @@ export default function ScannerScreen() {
     closedAt: 0,
     openedSinceFocus: false,
   });
+  // The missing product whose "Take pictures" led to Privacy Settings, kept
+  // for the return to this screen: { accountId, scanSessionId } or null.
+  const keptForPrivacySettingsRef = useRef(null);
   const resetScan = useScannerStore((state) => state.resetScan);
   const processBarcode = useScannerStore((state) => state.processBarcode);
   const setPermissionState = useScannerStore(
@@ -195,6 +205,21 @@ export default function ScannerScreen() {
     if (paywallState.openedSinceFocus) {
       paywallState.openedSinceFocus = false;
       paywallState.closedAt = Date.now();
+    }
+    // Back from Privacy Settings, opened from this missing product's "Take
+    // pictures": keep the result (and its recovery on the server) so the
+    // member can carry on without rescanning. Any other return starts fresh.
+    const kept = keptForPrivacySettingsRef.current;
+    keptForPrivacySettingsRef.current = null;
+    const scan = useScannerStore.getState();
+    if (
+      kept &&
+      scan.status === "not_found" &&
+      scan.scanSessionId === kept.scanSessionId &&
+      useAccountAccessStore.getState().accountId === kept.accountId
+    ) {
+      refreshAccountAccess();
+      return;
     }
     resetScan();
     setHasScanned(false);
@@ -309,7 +334,7 @@ export default function ScannerScreen() {
     hasScannedRef.current = false;
   };
 
-  const handleTakePictures = () => {
+  const handleTakePictures = async () => {
     if (!requireSubscriptionAccess("photo_rescue")) {
       return;
     }
@@ -325,6 +350,25 @@ export default function ScannerScreen() {
     }
 
     if (!Number.isFinite(scanSessionId) || scanSessionId <= 0) {
+      return;
+    }
+
+    // Label photos go to AI services: check the member's privacy choice
+    // before the camera opens. If it's off they see the "turned off" prompt
+    // and nothing else happens (nothing is sent or charged).
+    const accountId = useAccountAccessStore.getState().accountId;
+    const allowed = await confirmAiPermissionBeforeStart(accountId, "photo", {
+      onOpenSettings: () => {
+        keptForPrivacySettingsRef.current = { accountId, scanSessionId };
+      },
+    });
+    if (!allowed) {
+      return;
+    }
+    if (
+      useAccountAccessStore.getState().accountId !== accountId ||
+      useScannerStore.getState().scanSessionId !== scanSessionId
+    ) {
       return;
     }
 
@@ -640,14 +684,18 @@ export default function ScannerScreen() {
             <View
               style={[
                 styles.scanFrame,
+                largeText && styles.scanFrameSmall,
                 isProcessingScan && styles.scanFrameProcessing,
               ]}
             />
           ) : null}
           {!manualEntryOpen ? (
-            <Text style={styles.title}>Scan a barcode</Text>
+            <Text maxFontSizeMultiplier={1.1} style={styles.title}>
+              Scan a barcode
+            </Text>
           ) : null}
           <Text
+            maxFontSizeMultiplier={LARGEST_OVERLAY_SCALE}
             style={[
               styles.description,
               (isProcessingScan || manualEntryOpen) && styles.descriptionHidden,
@@ -665,7 +713,10 @@ export default function ScannerScreen() {
                 pressed && styles.allowancePillPressed,
               ]}
             >
-              <Text style={styles.allowanceText}>{scanAllowanceLabel}</Text>
+              <Text
+                maxFontSizeMultiplier={LARGEST_OVERLAY_SCALE}
+                style={styles.allowanceText}
+              >{scanAllowanceLabel}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -735,7 +786,10 @@ export default function ScannerScreen() {
                 pressed && styles.manualEntryPromptPressed,
               ]}
             >
-              <Text style={styles.manualEntryPromptText}>
+              <Text
+                maxFontSizeMultiplier={LARGEST_OVERLAY_SCALE}
+                style={styles.manualEntryPromptText}
+              >
                 Can&apos;t scan the barcode? Enter it here
               </Text>
             </Pressable>
@@ -922,6 +976,9 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.95)",
     backgroundColor: "rgba(255,255,255,0.06)",
   },
+  scanFrameSmall: {
+    height: 130,
+  },
   scanFrameProcessing: {
     borderColor: "rgba(255,255,255,0.68)",
     backgroundColor: "rgba(255,255,255,0.03)",
@@ -1000,6 +1057,7 @@ const styles = StyleSheet.create({
     opacity: 0.75,
   },
   allowanceText: {
+    textAlign: "center",
     fontSize: 13,
     lineHeight: 18,
     color: "#FFFFFF",
@@ -1028,6 +1086,7 @@ const styles = StyleSheet.create({
   },
   fallbackActions: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: spacing.sm,
   },

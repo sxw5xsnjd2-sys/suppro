@@ -7,6 +7,8 @@
 #   bash scripts/runDisposableDbTests.sh --keep-image # keep the image afterwards
 #   bash scripts/runDisposableDbTests.sh --with-deferred  # also Phase 3 SQL
 #   bash scripts/runDisposableDbTests.sh --production-defaults  # hosted grants
+#   bash scripts/runDisposableDbTests.sh --print-diagnostics  # show pgTAP diag()
+#   bash scripts/runDisposableDbTests.sh --measurement-volume --print-diagnostics
 #
 # What it does
 #   1. Checks Docker and free disk space. At least 5 GB must remain free after
@@ -90,6 +92,8 @@ DRY_RUN=0
 KEEP_IMAGE=0
 WITH_DEFERRED=0
 PRODUCTION_DEFAULTS=0
+PRINT_DIAGNOSTICS=0
+MEASUREMENT_VOLUME=0
 TEST_FILES=()
 DEFERRED_TEST_FILES=()
 
@@ -104,7 +108,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; FAILURES=$((FAILURES + 1)); }
 die() { printf 'ERROR: %s\n' "$2" >&2; exit "$1"; }
 
 usage() {
-  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -113,6 +117,8 @@ while [ $# -gt 0 ]; do
     --keep-image) KEEP_IMAGE=1 ;;
     --with-deferred) WITH_DEFERRED=1 ;;
     --production-defaults) PRODUCTION_DEFAULTS=1 ;;
+    --print-diagnostics) PRINT_DIAGNOSTICS=1 ;;
+    --measurement-volume) MEASUREMENT_VOLUME=1 ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; die 2 "Unknown option: $1" ;;
     *) TEST_FILES+=("$1") ;;
@@ -450,6 +456,9 @@ run_test_file() {
     return 1
   fi
   log "PASS ${name}: ${ok}/${planned}"
+  if [ "$PRINT_DIAGNOSTICS" -eq 1 ]; then
+    printf '%s\n' "$output" | grep -E '^# ' | grep -v '^# Looks like' || true
+  fi
 }
 
 # Two sessions race for one member's last free scan: the first holds its
@@ -544,6 +553,74 @@ SQL
   rm -f "$first"
 }
 
+# Two aggregate writers race on the same private quarterly counter.
+run_scan_report_race() {
+  local first second final
+  first="$(mktemp "${TMPDIR:-/tmp}/suppro-scan-race.XXXXXX")" || return 1
+  docker exec -i "$CONTAINER_NAME" psql -X -U postgres -d postgres -Atq -v ON_ERROR_STOP=1 >"$first" 2>&1 <<'SQL' &
+set role service_role;
+begin;
+select public.add_measurement_counters('[{"metric":"fallback","cohort":"all","bucket":"not_found","amount":1}]');
+select pg_sleep(2);
+commit;
+SQL
+  local job=$!
+  sleep 1
+  if ! second="$(psql_stdin postgres -Atq 2>&1 <<'SQL'
+set role service_role;
+select public.add_measurement_counters('[{"metric":"fallback","cohort":"all","bucket":"not_found","amount":1}]');
+SQL
+)"; then fail "Second aggregate write failed: ${second}"; fi
+  if ! wait "$job"; then fail "First aggregate write failed: $(cat "$first")"; fi
+  final="$(psql_stdin postgres -Atq <<'SQL'
+select amount from phase1_internal.counters where metric='fallback' and cohort='all' and bucket='not_found';
+SQL
+)"
+  if [ "$final" = "2" ]; then
+    log "PASS concurrent aggregate writes: both contributions counted in one private row"
+  else
+    fail "Concurrent aggregate writes: expected 2, received '${final}'"
+  fi
+  rm -f "$first"
+}
+
+# Two Edge Function instances reserve NIH requests at once while the shared
+# bucket has room for only one of them: the row lock makes the second wait,
+# then see the first's reservation and be refused.
+run_dsld_guard_race() {
+  local first second final
+  first="$(mktemp "${TMPDIR:-/tmp}/suppro-dsld-race.XXXXXX")" || return 1
+  psql_stdin postgres -q >/dev/null 2>&1 <<'SQL' || { fail "NIH guard race fixtures couldn't be reset."; return 1; }
+delete from public.external_api_guards;
+SQL
+  docker exec -i "$CONTAINER_NAME" psql -X -U postgres -d postgres -Atq -v ON_ERROR_STOP=1 >"$first" 2>&1 <<'SQL' &
+set role service_role;
+begin;
+select allowed from public.reserve_external_api_requests('nih_dsld', 7, 600, 10);
+select pg_sleep(2);
+commit;
+SQL
+  local job=$!
+  sleep 1
+  if ! second="$(psql_stdin postgres -Atq 2>&1 <<'SQL'
+set role service_role;
+select allowed::text || ':' || reason from public.reserve_external_api_requests('nih_dsld', 7, 600, 10);
+SQL
+)"; then fail "Second NIH reservation failed: ${second}"; fi
+  if ! wait "$job"; then fail "First NIH reservation failed: $(cat "$first")"; fi
+  final="$(psql_stdin postgres -Atq <<'SQL'
+select bucket_requests from public.external_api_guards where api = 'nih_dsld';
+delete from public.external_api_guards;
+SQL
+)"
+  if grep -qx t "$first" && [ "$second" = "false:budget_exhausted" ] && [ "$final" = "7" ]; then
+    log "PASS concurrent NIH reservations: one admitted, the other refused, never over budget"
+  else
+    fail "Concurrent NIH reservations: expected t / false:budget_exhausted / 7, received '$(cat "$first")' / '${second}' / '${final}'"
+  fi
+  rm -f "$first"
+}
+
 # --- Main ---------------------------------------------------------------------
 
 command -v docker >/dev/null 2>&1 || die 2 "Docker isn't installed."
@@ -574,9 +651,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
   check_space
   status=$?
   if [ "$WITH_DEFERRED" -eq 1 ]; then
-    log "Would run: $(ls "$MIGRATIONS_DIR"/*.sql | wc -l | tr -d ' ') migrations + $(ls "$DEFERRED_DIR"/*.sql 2>/dev/null | wc -l | tr -d ' ') deferred, $((${#TEST_FILES[@]} + ${#DEFERRED_TEST_FILES[@]})) test file(s), the race check."
+    log "Would run: $(ls "$MIGRATIONS_DIR"/*.sql | wc -l | tr -d ' ') migrations + $(ls "$DEFERRED_DIR"/*.sql 2>/dev/null | wc -l | tr -d ' ') deferred, $((${#TEST_FILES[@]} + ${#DEFERRED_TEST_FILES[@]})) test file(s), the race checks."
   else
-    log "Would run: $(ls "$MIGRATIONS_DIR"/*.sql | wc -l | tr -d ' ') migrations (Phase 1; deferred SQL not applied), ${#TEST_FILES[@]} test file(s), the race check."
+    log "Would run: $(ls "$MIGRATIONS_DIR"/*.sql | wc -l | tr -d ' ') migrations (Phase 1; deferred SQL not applied), ${#TEST_FILES[@]} test file(s), the race checks."
   fi
   log "Container name would be ${CONTAINER_NAME} (label ${LABEL_KEY}=${RUN_ID}, --network none)."
   exit "$status"
@@ -600,8 +677,15 @@ if apply_migrations; then
       run_test_file "$file" "deferred/tests"
     done
   fi
+  if [ "$MEASUREMENT_VOLUME" -eq 1 ]; then
+    docker cp "${SCRIPT_DIR}/measurement/volume.sql" "${CONTAINER_NAME}:${CONTAINER_WORKDIR}/tests/volume.sql" >/dev/null \
+      || die 2 "Couldn't copy the synthetic measurement fixture."
+    run_test_file "volume.sql"
+  fi
   run_race_check
   run_catalogue_quota_race
+  run_scan_report_race
+  run_dsld_guard_race
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

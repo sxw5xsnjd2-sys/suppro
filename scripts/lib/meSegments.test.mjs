@@ -354,7 +354,7 @@ test("Stats and Health feature content do not duplicate routed screen concerns",
   content.act(() => slider("energy").props.onChange(8));
   assert.equal(slider("energy").props.value, 8);
   const energyToday = todaysEntries("energy");
-  assert.equal(energyToday.at(-1).value, 8);
+  assert.deepEqual(energyToday.map((entry) => entry.value), [8]);
   assert.ok(energyToday.every((entry) => entry.source === MANUAL_ENTRY_SOURCE));
   assert.ok(content.queryByLabel("1 of 2 metrics logged today"));
 
@@ -453,19 +453,19 @@ test("metric detail preserves its route, period tabs and a safe direct-link fall
   assert.deepEqual(selectedTabs(), ["Show M period"]);
   assert.equal(chart().period, "M");
   assert.equal(chart().entries.length, 30);
+  // D is one day, starting with today, where nothing is logged yet.
   detail.press(detail.getByLabel("Show D period"));
   assert.deepEqual(selectedTabs(), ["Show D period"]);
+  assert.ok(detail.queryByText("No entries for this day"));
+  detail.press(detail.getByLabel("Previous day"));
   assert.equal(chart().entries.length, 1);
   detail.press(detail.getByLabel("Show D period"));
   assert.deepEqual(selectedTabs(), ["Show D period"]);
 
-  // Add today's entry through the entry sheet, then edit it.
-  const entrySheet = () => detail.findAllByType("HealthEntryModal")[0];
-  const sheetInput = () =>
-    detail.findAll(
-      (node) => node.name === "TextInput" && node.props.keyboardType === "decimal-pad",
-      entrySheet(),
-    )[0];
+  // Add today's entry through the entry sheet, then edit it from its row.
+  const entrySheet = () => detail.findAllByType("SleepEntryModal")[0];
+  const type = (label, text) =>
+    detail.act(() => detail.getByLabel(label).props.onChangeText(text));
   const sleepToday = () =>
     member.health
       .getState()
@@ -475,18 +475,22 @@ test("metric detail preserves its route, period tabs and a safe direct-link fall
   detail.press(detail.getByLabel("Add Sleep entry"));
   assert.deepEqual(member.log.premiumChecks, ["health_metrics"]);
   assert.equal(entrySheet().props.visible, true);
-  assert.equal(entrySheet().props.metric, "sleep");
-  detail.act(() => sheetInput().props.onChangeText("7.5"));
+  type("Hours", "7");
+  type("Minutes", "30");
   detail.press(findPressableWithText(detail, "Save"));
   assert.equal(entrySheet().props.visible, false);
   assert.equal(sleepToday().at(-1).value, 7.5);
 
   nextMillisecond();
-  detail.press(detail.getByLabel("Add Sleep entry"));
-  assert.equal(sheetInput().props.value, "7.5");
-  detail.act(() => sheetInput().props.onChangeText("8"));
-  detail.press(findPressableWithText(detail, "Update today"));
-  assert.equal(sleepToday().at(-1).value, 8);
+  detail.press(
+    detail.findAll((node) => /^Edit .+, 7h 30m$/u.test(node.props.accessibilityLabel ?? ""))[0],
+  );
+  assert.equal(detail.getByLabel("Hours").props.value, "7");
+  assert.equal(detail.getByLabel("Minutes").props.value, "30");
+  type("Hours", "8");
+  type("Minutes", "0");
+  detail.press(findPressableWithText(detail, "Save changes"));
+  assert.deepEqual(sleepToday().map((entry) => entry.value), [8]);
 
   // Delete asks first; only "Delete" removes the entry.
   const deleteButtons = () =>

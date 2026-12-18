@@ -1,0 +1,38 @@
+SUPPRO · Stage A and Stage B server measurement
+*** SYNTHETIC DATA ONLY ***
+Closed UTC quarters. Participating requests only. Counts are banded or rounded. Missing figures are unavailable or suppressed.
+Barcode resolution covers current app versions only; older versions contribute the Stage A stage measures. Identified means a product candidate was found, not that it was independently verified as the right product (the UK benchmark assesses correctness).
+Unavailable lookups (outages, timeouts, malformed answers) are excluded from identification. Photo recovery is reported separately and never turns a barcode miss into an identification.
+Provider hit rates depend on cascade order. Latency and HTTP totals include image and recovery checks. Costs cover measured usage only.
+
+2026 Q3
+ Barcode resolution (Stage B)
+  Barcode resolutions (current app) · 250–499
+  Overall identification among completed barcode resolutions · 71.4% (250–499 observations)
+  Barcode resolutions completed without an unresolved failure · 94.2% (250–499 observations)
+  SUPPRO catalogue share of identified products · 58% (100–249 observations)
+  NIH DSLD share of identified products · 12% (100–249 observations)
+  External provider share of identified products · 30% (100–249 observations)
+  Identified products from SUPPRO, NIH or member-verified records · 70% (100–249 observations)
+  Identified products with any ingredient data · 85% (100–249 observations)
+  Matched active ingredients among identified products with ingredient data · 76.5% (100–249 observations)
+  Products with matched actives and at least one usable dose · 64% (100–249 observations)
+  Products with matched actives where every dose is usable · 41% (100–249 observations)
+  Identified products ready for a dose-adjusted benefit score · 38.5% (100–249 observations)
+  End-to-end lookup · All resolutions · p50 ≤ 2000 ms
+ Photo recovery (Stage B)
+  Not in catalogue · Photo attempts where OCR read label text · 84% (100–249 observations)
+  Not in catalogue · Photo attempts that saved a catalogue product · 62% (100–249 observations)
+  Not in catalogue · Photo attempts recovering a product with matched actives · 48% (100–249 observations)
+ Stages, providers and costs (Stage A)
+  azure_document_intelligence/photo_ocr · ~160 requests · ~160 unknown cost · ~160 units · cost unavailable
+  openai/ai_chat · ~140 requests · ~20 unknown cost · ~250,000 input tokens · ~40,000 cached · ~30,000 output tokens · ~12 GBP priced estimate
+  Admitted barcode starts · 500–999
+  Catalogue match among definitive catalogue checks · 48% (500–999 observations)
+  Catalogue matches with recorded ingredients · 75% (250–499 observations)
+  External fallback hit among definitive product lookups · 54.5% (100–249 observations)
+  External hits with ingredient text · 65% (100–249 observations)
+  Photo attempts returning active ingredient rows · 70% (100–249 observations)
+  go_upc · Product hits among definitive provider responses · 40% (100–249 observations)
+  go_upc · p50 ≤ 1000 ms
+  go_upc · ~260 HTTP requests · GBP 13.00 estimated allocation (unconfirmed)

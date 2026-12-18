@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["JQAZFATN98.com.rhami.suppro"],
+        "components": [{ "/": "/people/*", "comment": "Shared SUPPRO Stacks" }]
+      }
+    ]
+  }
+}

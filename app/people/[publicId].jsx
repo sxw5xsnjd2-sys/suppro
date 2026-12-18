@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
@@ -41,13 +42,10 @@ import {
 } from "@/features/subscriptions/featureAccess";
 import { ME_ROUTES } from "@src/lib/routeCompatibility";
 import { appTheme, spacing, typography } from "@/theme";
+import { pluralise } from "@src/lib/pluralise";
 
 function asString(value) {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
-}
-
-function pluralise(count, singular) {
-  return `${count} ${singular}${count === 1 ? "" : "s"}`;
 }
 
 export default function PublicProfileScreen() {
@@ -300,7 +298,7 @@ export default function PublicProfileScreen() {
   const renderIdentity = (member) => (
     <View style={styles.identity}>
       <ProfileAvatar username={member.username} imageUrl={member.avatarUrl} size={128} />
-      <Text style={styles.handle} numberOfLines={1}>
+      <Text style={styles.handle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
         {handle}
       </Text>
       {member.isSelf ? (

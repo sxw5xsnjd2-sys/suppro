@@ -19,6 +19,32 @@ export function normalizeMobileSearchQuery(value) {
     .toLocaleLowerCase("und");
 }
 
+// The separate words of a search, safe to place in a LIKE pattern. Every word
+// must match, in any order. Matches getSearchWords in the Edge Function.
+export function getSearchWords(value) {
+  return Array.from(
+    new Set(
+      normalizeMobileSearchQuery(value).split(/[\s\\%_*,"()]+/u).filter(Boolean),
+    ),
+  ).slice(0, 8);
+}
+
+// A 12-digit UPC and the 13-digit EAN starting with 0 are one barcode. Shorter
+// codes keep their zeros, which can be significant (see sameBarcode).
+function barcodeKey(value) {
+  const code = normalizeMobileSearchBarcode(value);
+  return /^\d{12,14}$/u.test(code) ? code.padStart(14, "0") : code;
+}
+
+// Two sizes of one product share a brand and name but not a barcode.
+function areDistinctProducts(left, right) {
+  const ids = [left, right].map((item) => trimString(item?.canonicalProductId));
+  if (ids[0] && ids[1]) return ids[0] !== ids[1];
+  if (!ids[0] && !ids[1]) return false;
+  const barcodes = [barcodeKey(left?.barcode), barcodeKey(right?.barcode)];
+  return Boolean(barcodes[0] && barcodes[1] && barcodes[0] !== barcodes[1]);
+}
+
 export function normalizeMobileSearchBarcode(value) {
   return trimString(value).normalize("NFKC").replace(/[\s-]+/gu, "");
 }
@@ -83,7 +109,7 @@ export function dedupeMobileProductResults(items) {
   const nameIndex = new Map();
 
   const reindex = (item, index) => {
-    const barcode = normalizeMobileSearchBarcode(item?.barcode);
+    const barcode = barcodeKey(item?.barcode);
     const canonicalId = trimString(item?.canonicalProductId);
     if (barcode) barcodeIndex.set(barcode, index);
     if (canonicalId) canonicalIndex.set(canonicalId, index);
@@ -100,7 +126,7 @@ export function dedupeMobileProductResults(items) {
 
   (items ?? []).forEach((item) => {
     if (!trimString(item?.name)) return;
-    const barcode = normalizeMobileSearchBarcode(item?.barcode);
+    const barcode = barcodeKey(item?.barcode);
     const canonicalId = trimString(item?.canonicalProductId);
     const providerMatch = (item?.sources ?? [])
       .map((source) =>
@@ -110,11 +136,14 @@ export function dedupeMobileProductResults(items) {
       )
       .find((index) => index !== undefined);
     const nameKey = normalizedNameKey(item);
+    const sameName = nameKey ? nameIndex.get(nameKey) : undefined;
     const index =
       (barcode ? barcodeIndex.get(barcode) : undefined) ??
       (canonicalId ? canonicalIndex.get(canonicalId) : undefined) ??
       providerMatch ??
-      (nameKey ? nameIndex.get(nameKey) : undefined);
+      (sameName !== undefined && !areDistinctProducts(results[sameName], item)
+        ? sameName
+        : undefined);
 
     if (index === undefined) {
       results.push(item);
@@ -134,13 +163,14 @@ export function buildMobileSearchSections({
   activeIngredients = [],
   customSupplements = [],
 }) {
+  // Ingredients first: most searches start with one, and there are few of them.
   return [
-    { key: "products", title: "Products", data: products },
     {
       key: "active-ingredients",
       title: "Active ingredients",
       data: activeIngredients,
     },
+    { key: "products", title: "Products", data: products },
     {
       key: "custom-supplements",
       title: "Custom supplements",
@@ -149,10 +179,28 @@ export function buildMobileSearchSections({
   ].filter((section) => section.data.length > 0);
 }
 
+function nameMatchRank(name, phrase) {
+  const value = normalizeMobileSearchQuery(name);
+  if (!phrase || value === phrase) return 0;
+  if (value.startsWith(phrase)) return 1;
+  return value.includes(` ${phrase}`) ? 2 : 3;
+}
+
+// Best match first (an exact name, then names starting with the search), then
+// by name.
 export function mergeCanonicalActiveIngredientResults(
   directItems,
   aliasItems,
+  query = "",
 ) {
+  const phrase = normalizeMobileSearchQuery(query);
+  const rank = (item) =>
+    phrase
+      ? Math.min(
+          nameMatchRank(item.name, phrase),
+          item.matchedAlias ? nameMatchRank(item.matchedAlias, phrase) : 3,
+        )
+      : 0;
   const byId = new Map();
   [...(aliasItems ?? []), ...(directItems ?? [])].forEach((item) => {
     const id = trimString(item?.id);
@@ -163,8 +211,9 @@ export function mergeCanonicalActiveIngredientResults(
       byId.set(id, item);
     }
   });
-  return Array.from(byId.values()).sort((left, right) =>
-    left.name.localeCompare(right.name),
+  return Array.from(byId.values()).sort(
+    (left, right) =>
+      rank(left) - rank(right) || left.name.localeCompare(right.name),
   );
 }
 
@@ -229,6 +278,21 @@ export function composeMobileSearchResult({
           : "empty";
 
   return { sections, sources, availability, state, error: edgeError };
+}
+
+// Adds the next page of products to what is on screen; nothing already shown
+// moves or repeats.
+export function appendMobileProductPage(result, products, nextOffset) {
+  const shown = getSectionData(result?.sections, "products");
+  return {
+    ...result,
+    nextOffset,
+    sections: buildMobileSearchSections({
+      products: dedupeMobileProductResults([...shown, ...products]),
+      activeIngredients: getSectionData(result?.sections, "active-ingredients"),
+      customSupplements: getSectionData(result?.sections, "custom-supplements"),
+    }),
+  };
 }
 
 export function createLatestSearchRequestGuard() {

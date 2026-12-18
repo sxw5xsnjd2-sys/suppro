@@ -165,7 +165,7 @@ test("the addition allowance stays hidden until someone past it tries to add a p
   // the "Take pictures" handler, not when the pop-up opens.
   assert.match(scanner, /productAddition\.kind === PRODUCT_ADDITION_KINDS\.FREE \? \(/u);
   const handler = scanner.slice(
-    scanner.indexOf("const handleTakePictures = () => {"),
+    scanner.indexOf("const handleTakePictures = async () => {"),
     scanner.indexOf("const handleManualBarcodeSubmit")
   );
   assert.match(

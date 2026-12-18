@@ -1,5 +1,7 @@
 import React, { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { Image } from "expo-image";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { EvidenceStatusDot, PrimaryCard } from "@/components/common/ui";
@@ -14,6 +16,7 @@ function getItemMeta(item) {
 }
 
 export function PublicStackItemRow({ item, onPress }) {
+  const largeText = useLargeText();
   const [imageFailed, setImageFailed] = useState(false);
   const meta = getItemMeta(item);
   const showImage = Boolean(item.imageUrl) && !imageFailed;
@@ -34,7 +37,7 @@ export function PublicStackItemRow({ item, onPress }) {
       onPress={onPress}
       style={styles.card}
     >
-      <View style={styles.row}>
+      <View style={[styles.row, largeText && styles.rowStacked]}>
         <View style={styles.imageFrame}>
           {showImage ? (
             <Image
@@ -53,24 +56,24 @@ export function PublicStackItemRow({ item, onPress }) {
             />
           )}
         </View>
-        <View style={styles.copy}>
-          <Text style={styles.name} numberOfLines={2}>
+        <View style={[styles.copy, largeText && styles.copyStacked]}>
+          <Text style={styles.name} numberOfLines={largeText ? undefined : 2}>
             {item.name}
           </Text>
           {meta ? (
-            <Text style={styles.meta} numberOfLines={1}>
+            <Text style={styles.meta} numberOfLines={largeText ? undefined : 1}>
               {meta}
             </Text>
           ) : null}
         </View>
-        <View style={styles.evidence}>
+        <View style={[styles.evidence, largeText && styles.evidenceStacked]}>
           <EvidenceStatusDot
             score={item.evidenceScore}
             evidenceType={evidenceType}
           />
           <Text style={styles.evidenceText}>{ratingLabel}</Text>
         </View>
-        {onPress ? (
+        {onPress && !largeText ? (
           <Ionicons
             name="chevron-forward"
             size={16}
@@ -104,6 +107,22 @@ const styles = StyleSheet.create({
   image: {
     width: "100%",
     height: "100%",
+  },
+  // Large text: picture, name and score go one under the other.
+  rowStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: spacing.sm,
+  },
+  copyStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    alignSelf: "stretch",
+  },
+  evidenceStacked: {
+    flexDirection: "row",
+    alignItems: "center",
   },
   copy: {
     flex: 1,

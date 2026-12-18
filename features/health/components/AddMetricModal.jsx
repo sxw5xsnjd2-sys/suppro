@@ -4,10 +4,10 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text, TextInput } from "@/components/common/ui/AppText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path, Circle } from "react-native-svg";
 import {
@@ -70,9 +70,10 @@ function SearchIcon() {
 }
 
 function GroupHeader({ name, on, total }) {
+  const largeText = useLargeText();
   const accent = GROUP_ACCENTS[name] ?? GROUP_ACCENTS.Measurements;
   return (
-    <View style={styles.groupHeader}>
+    <View style={[styles.groupHeader, largeText && styles.groupHeaderLarge]}>
       <View style={styles.groupHeaderLeft}>
         <View style={[styles.groupDot, { backgroundColor: accent.tint }]} />
         <Text style={styles.groupName}>{name}</Text>
@@ -108,6 +109,7 @@ function MetricPill({ enabled }) {
 }
 
 function MetricRow({ metric, enabled, onToggle, showBorder }) {
+  const largeText = useLargeText();
   const accent = GROUP_ACCENTS[metric.group] ?? GROUP_ACCENTS.Measurements;
   return (
     <Pressable
@@ -120,6 +122,7 @@ function MetricRow({ metric, enabled, onToggle, showBorder }) {
       onPress={onToggle}
       style={({ pressed }) => [
         styles.metricRow,
+        largeText && styles.metricRowStacked,
         showBorder && styles.metricRowBorder,
         pressed && styles.metricRowPressed,
       ]}
@@ -128,14 +131,14 @@ function MetricRow({ metric, enabled, onToggle, showBorder }) {
         <MetricGlyph metricKey={metric.key} size={18} color={accent.tint} />
       </View>
 
-      <View style={styles.metricCopy}>
+      <View style={[styles.metricCopy, largeText && styles.metricCopyStacked]}>
         <View style={styles.labelRow}>
           <Text style={styles.metricLabel}>{metric.label}</Text>
           {IS_APPLE_HEALTH_SUPPORTED_PLATFORM && metric.appleHealthSupported ? (
             <AppleHealthBadge />
           ) : null}
         </View>
-        <Text numberOfLines={2} style={styles.metricDescription}>
+        <Text numberOfLines={largeText ? undefined : 2} style={styles.metricDescription}>
           {metric.description}
         </Text>
         <Text style={[styles.archetypeLabel, { color: accent.tint }]}>
@@ -437,7 +440,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     marginBottom: 10,
   },
+  groupHeaderLarge: {
+    flexWrap: "wrap",
+    gap: 4,
+  },
   groupHeaderLeft: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -448,6 +456,7 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
   },
   groupName: {
+    flexShrink: 1,
     fontFamily: typography.fontFamily.heading,
     fontSize: 13,
     color: appTheme.colors.textPrimary,
@@ -488,6 +497,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: 14,
   },
+  // Large text: the icon, words and button stack.
+  metricRowStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+  },
+  metricCopyStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    alignSelf: "stretch",
+  },
   metricRowBorder: {
     borderBottomWidth: 1,
     borderBottomColor: appTheme.colors.borderSubtle,
@@ -515,6 +535,7 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   metricLabel: {
+    flexShrink: 1,
     fontFamily: typography.fontFamily.bodySemiBold,
     fontSize: 15,
     color: appTheme.colors.textStrong,

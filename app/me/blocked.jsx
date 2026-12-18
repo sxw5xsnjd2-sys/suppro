@@ -1,5 +1,7 @@
 import React, { useCallback, useRef, useState } from "react";
-import { ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import { useFocusEffect } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import { AppButton, EmptyStateCard, PrimaryCard } from "@/components/common/ui";
@@ -19,6 +21,7 @@ export default function BlockedUsersScreen() {
   const [state, setState] = useState({ status: "loading", blocks: [], error: null });
   const [unblockingId, setUnblockingId] = useState(null);
   const requestIdRef = useRef(0);
+  const largeText = useLargeText();
 
   const load = useCallback(async () => {
     const requestId = requestIdRef.current + 1;
@@ -101,9 +104,9 @@ export default function BlockedUsersScreen() {
           const busy = unblockingId === block.publicId;
           return (
             <PrimaryCard key={block.publicId} style={styles.rowCard}>
-              <View style={styles.row}>
+              <View style={[styles.row, largeText && styles.wrappedRow]}>
                 <ProfileAvatar username={block.username} size={40} />
-                <Text style={styles.name} numberOfLines={1}>
+                <Text style={styles.name} numberOfLines={largeText ? undefined : 1}>
                   {handle || "Private profile"}
                 </Text>
                 <AppButton
@@ -113,7 +116,7 @@ export default function BlockedUsersScreen() {
                   disabled={Boolean(unblockingId)}
                   onPress={() => confirmUnblock(block)}
                   accessibilityLabel={`Unblock ${handle || "private profile"}`}
-                  style={styles.unblockButton}
+                  style={[styles.unblockButton, largeText && styles.ownLine]}
                   textStyle={styles.buttonText}
                 />
               </View>
@@ -167,6 +170,14 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     fontFamily: typography.fontFamily.bodySemiBold,
     color: appTheme.colors.textPrimary,
+  },
+  // At large text sizes the button gets a line of its own.
+  wrappedRow: {
+    flexWrap: "wrap",
+    paddingVertical: spacing.xs,
+  },
+  ownLine: {
+    width: "100%",
   },
   unblockButton: {
     minHeight: 44,

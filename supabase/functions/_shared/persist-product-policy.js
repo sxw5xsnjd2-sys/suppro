@@ -184,12 +184,21 @@ export function flattenDsldIngredients(rows, result = []) {
   return result.filter((row) => row.name)
 }
 
+function labelQuantity(raw) {
+  return raw == null || String(raw).trim() === "" ? NaN : Number(raw)
+}
+
+// "2 Capsule(s)". A label giving a range ("1 to 2 Capsule(s)") or different
+// servings keeps all of it, so it's never mistaken for one exact serving.
 function dsldServingSizeText(label) {
-  const serving = Array.isArray(label?.servingSizes) ? label.servingSizes[0] : null
-  const raw = serving?.minQuantity ?? serving?.quantity
-  const quantity = raw == null || String(raw).trim() === "" ? NaN : Number(raw)
-  const unit = trimString(serving?.unit)
-  return Number.isFinite(quantity) && unit ? `${quantity} ${unit}` : null
+  const servings = (Array.isArray(label?.servingSizes) ? label.servingSizes : []).map((serving) => {
+    const least = labelQuantity(serving?.minQuantity ?? serving?.quantity)
+    const most = labelQuantity(serving?.maxQuantity)
+    const unit = trimString(serving?.unit)
+    if (!Number.isFinite(least) || !unit) return ""
+    return Number.isFinite(most) && most !== least ? `${least} to ${most} ${unit}` : `${least} ${unit}`
+  })
+  return [...new Set(servings.filter(Boolean))].join(" or ") || null
 }
 
 // The request body persist-go-upc-product continues with, built only from the

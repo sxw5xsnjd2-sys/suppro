@@ -4,6 +4,7 @@ import { supabase } from "@src/lib/supabase";
 const PUBLIC_PROFILES_TABLE = "public_profiles";
 const STACKS_TABLE = "stacks";
 const PREVIEW_STACK_FUNCTION = "preview_public_stack_items";
+const USERNAME_AVAILABLE_FUNCTION = "is_username_available";
 // The username is the only public identity; profiles.name is never read here.
 const PUBLIC_PROFILE_COLUMNS =
   "user_id, public_id, username, username_changed_at, profile_visibility, stack_visibility, community_terms_accepted_at";
@@ -43,6 +44,17 @@ export async function fetchOwnPublicStackState(accountId) {
     profile: profileResult.data ?? null,
     stackUpdatedAt: stackResult.data?.updated_at ?? null,
   };
+}
+
+// true, false, or null when the server didn't answer (asked too often).
+// Throws when it can't be reached or doesn't have the check yet. Only ever a
+// hint: createPublicProfile is what decides who gets a username.
+export async function fetchUsernameAvailability(username) {
+  const { data, error } = await supabase.rpc(USERNAME_AVAILABLE_FUNCTION, {
+    p_username: username,
+  });
+  if (error) throw error;
+  return typeof data === "boolean" ? data : null;
 }
 
 export async function createPublicProfile(accountId, { username }) {

@@ -1,5 +1,6 @@
-import React, { useRef, useState } from "react";
-import { PanResponder, StyleSheet, Text, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { PanResponder, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import * as Haptics from "expo-haptics";
 import { LinearGradient } from "expo-linear-gradient";
 import { appTheme, shadows, typography } from "@/theme";
@@ -22,6 +23,12 @@ export function InlineScoreSlider({ metric, value, onChange, color, compact = fa
   // null means we're not dragging — use the external value prop instead.
   const [draftValue, setDraftValue] = useState(null);
   const lastHapticRef = useRef(value);
+  // The pan responder is created once, so it must look up the current handler:
+  // otherwise it keeps the Premium check from the first render.
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
 
   const displayValue = draftValue ?? value;
   const pct = Math.max(0, Math.min(1, (displayValue - min) / (range || 1)));
@@ -57,7 +64,7 @@ export function InlineScoreSlider({ metric, value, onChange, color, compact = fa
       onPanResponderRelease: (e) => {
         const newVal = computeValue(e.nativeEvent.locationX);
         setDraftValue(null);
-        onChange(newVal);
+        onChangeRef.current(newVal);
       },
       onPanResponderTerminate: () => {
         setDraftValue(null);
@@ -125,6 +132,8 @@ export function InlineScoreSlider({ metric, value, onChange, color, compact = fa
             ]}
           >
             <Text
+              // Sits inside the slider's fixed-size thumb.
+              maxFontSizeMultiplier={1.2}
               style={[
                 styles.thumbText,
                 { fontSize: compact ? 11 : 12 },

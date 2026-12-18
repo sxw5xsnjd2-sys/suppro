@@ -167,7 +167,7 @@ function flattenStyle(style) {
   return typeof style === "object" ? style : {};
 }
 
-function createReactNative(calls) {
+function createReactNative(calls, { fontScale, overrides }) {
   return hostModule({
     StyleSheet: {
       create: (styles) => styles,
@@ -185,11 +185,20 @@ function createReactNative(calls) {
     },
     Keyboard: { dismiss() {}, addListener: () => ({ remove() {} }) },
     Dimensions: {
-      get: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+      get: () => ({ width: 390, height: 844, scale: 3, fontScale }),
       addEventListener: () => ({ remove() {} }),
     },
-    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
-    PanResponder: { create: () => ({ panHandlers: {} }) },
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale }),
+    PanResponder: {
+      create: (config) => ({
+        panHandlers: {
+          onMoveShouldSetResponderCapture: config.onMoveShouldSetPanResponderCapture,
+          onResponderGrant: config.onPanResponderGrant,
+          onResponderMove: config.onPanResponderMove,
+          onResponderRelease: config.onPanResponderRelease,
+        },
+      }),
+    },
     AccessibilityInfo: { announceForAccessibility() {} },
     I18nManager: { isRTL: false },
     Linking: { openURL: async () => {}, openSettings: async () => {} },
@@ -213,6 +222,7 @@ function createReactNative(calls) {
       parallel: () => ({ start: (done) => done?.({ finished: true }), stop() {} }),
       event: () => () => {},
     }),
+    ...overrides,
   });
 }
 
@@ -255,11 +265,13 @@ function resolveFile(base) {
 }
 
 /**
- * @param {{ stubs?: Record<string, unknown> }} [options]
+ * @param {{ stubs?: Record<string, unknown>, fontScale?: number, reactNative?: Record<string, unknown> }} [options]
  *   stubs: modules to replace, by import specifier ("expo-router") or by
  *   repo-relative path ("features/health/store.js").
+ *   fontScale: the member's text size (1 is the default, 3.12 the largest).
+ *   reactNative: replacements for single react-native exports.
  */
-export function createComponentHarness({ stubs = {} } = {}) {
+export function createComponentHarness({ stubs = {}, fontScale = 1, reactNative = {} } = {}) {
   const { React, runtime } = createReact();
   const calls = { alerts: [] };
   const asyncStorage = createMemoryStorage();
@@ -267,7 +279,7 @@ export function createComponentHarness({ stubs = {} } = {}) {
 
   const builtIns = {
     react: React,
-    "react-native": createReactNative(calls),
+    "react-native": createReactNative(calls, { fontScale, overrides: reactNative }),
     zustand: createZustand(),
     "zustand/middleware": repoRequire("zustand/middleware"),
     "@react-native-async-storage/async-storage": { __esModule: true, default: asyncStorage },

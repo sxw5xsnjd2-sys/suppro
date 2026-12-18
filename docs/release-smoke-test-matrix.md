@@ -358,12 +358,12 @@ These must already be deployed before running this sheet:
 - [ ] Pass
 - [ ] Fail
 
-### Test 10.3: Questionnaire retake from Settings still works
+### Test 10.3: The questionnaire can't be retaken
 - Preconditions: Signed-in user.
 - Steps:
-  1. Open Settings or Account path that retakes questionnaire.
-  2. Complete the retake.
-- Expected result: Retake works without breaking routing or forcing repeat first-run paywall.
+  1. Open Settings and Account, and look for a way to retake the questionnaire.
+  2. Open `suppro://onboarding?mode=retake`.
+- Expected result: There is no such entry, and the old link opens the app's home screen.
 - [ ] Pass
 - [ ] Fail
 

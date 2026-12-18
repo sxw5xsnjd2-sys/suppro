@@ -13,11 +13,10 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
+import { Text, TextInput } from "@/components/common/ui/AppText";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import Reanimated, {
@@ -40,12 +39,7 @@ import { appTheme, spacing, typography } from "@/theme";
 import { useChatStore } from "@/features/ai/store";
 import { useSupplementsStore } from "@/features/supplements/store";
 import { isSupplementScheduledOnDate } from "@/features/supplements/schedule";
-import { useHealthStore } from "@/features/health/store";
-import { normalizeMetric } from "@/features/health/metricDefinitions";
-import {
-  getEffectiveEntries,
-  getMetricSource,
-} from "@/features/health/selectors";
+import { AI_PRIVACY_VERSION, ensureAiPermission } from "@/features/privacy/aiPermissions";
 import { supabase } from "@src/lib/supabase";
 import { useAccountAccessStore } from "@/features/subscriptions/accountAccessStore";
 import { normalizeEdgeFunctionError } from "@src/lib/edgeFunctionErrors";
@@ -83,7 +77,6 @@ function getComposerOutlineLocations(width) {
 }
 
 const EMPTY_STATE_LAYOUT_TRANSITION = LinearTransition.duration(220);
-const MAX_CONTEXT_ENTRIES = 200;
 const MAX_CONVERSATION_MESSAGES = 12;
 const SUGGESTED_PROMPTS = [
   "What did I miss this week?",
@@ -129,9 +122,6 @@ function toPercent(taken, planned) {
 function buildChatStatsInput(
   supplements,
   takenTimesByDate,
-  healthEntries,
-  healthMetrics,
-  sourceSettings,
 ) {
   const today = toISODate(new Date());
   const startDate = addDays(today, -(CHAT_WINDOW_DAYS - 1));
@@ -172,37 +162,6 @@ function buildChatStatsInput(
     catalogType: supplement.catalogType ?? null,
   }));
 
-  const metricsContext = (healthMetrics ?? [])
-    .map((metric) => normalizeMetric(metric))
-    .filter(Boolean)
-    .filter((metric) => metric.enabled !== false)
-    .map((metric) => ({
-      key: metric.key,
-      label: metric.label,
-      trackerType: metric.trackerType,
-      source: getMetricSource({ sourceSettings }, metric.key),
-      unit: metric.unit ?? null,
-      min: Number.isFinite(metric.min) ? metric.min : null,
-      max: Number.isFinite(metric.max) ? metric.max : null,
-    }));
-
-  const recentEntries = (healthEntries ?? [])
-    .filter((entry) => typeof entry?.date === "string")
-    .filter((entry) => entry.date >= startDate && entry.date <= today)
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(-MAX_CONTEXT_ENTRIES)
-    .map((entry) => ({
-      id: entry.id,
-      type: entry.type,
-      value: entry.value,
-      note:
-        typeof entry.note === "string" && entry.note.trim()
-          ? entry.note.trim().slice(0, 180)
-          : null,
-      date: entry.date,
-      source: entry.source ?? "manual",
-    }));
-
   return {
     generatedForDate: today,
     windowDays: CHAT_WINDOW_DAYS,
@@ -213,8 +172,6 @@ function buildChatStatsInput(
       score: toPercent(taken, planned),
     },
     supplements: supplementContext,
-    healthMetrics: metricsContext,
-    healthEntries: recentEntries,
     };
 }
 
@@ -257,10 +214,6 @@ export function AiChatScreen({ presentation = "screen" }) {
   const [keyboardInset, setKeyboardInset] = useState(0);
   const supplements = useSupplementsStore((s) => s.supplements);
   const takenTimesByDate = useSupplementsStore((s) => s.takenTimesByDate);
-  const healthEntries = useHealthStore((s) => getEffectiveEntries(s));
-  const healthMetrics = useHealthStore((s) => s.metrics);
-  const sourceSettings = useHealthStore((s) => s.sourceSettings);
-
   const chatAccountId = useAccountAccessStore((s) => s.accountId);
   const messages = useChatStore((s) => chatAccountId && s.ownerAccountId === chatAccountId ? s.messages : EMPTY_MESSAGES);
   const status = useChatStore((s) => s.status);
@@ -290,23 +243,9 @@ export function AiChatScreen({ presentation = "screen" }) {
     openSubscriptionPaywall({ replace: true });
   }, [hasActiveAccess, isResolved, openSubscriptionPaywall]);
 
-  const chatStatsInput = useMemo(
-    () =>
-      buildChatStatsInput(
-        supplements,
-        takenTimesByDate,
-        healthEntries,
-        healthMetrics,
-        sourceSettings,
-            ),
-    [
-      supplements,
-      takenTimesByDate,
-      healthEntries,
-      healthMetrics,
-      sourceSettings,
-        ],
-  );
+  const chatStatsInput = useMemo(() => buildChatStatsInput(supplements, takenTimesByDate),
+    [supplements, takenTimesByDate]);
+  const requestingPermission = useRef(false);
 
   useEffect(() => {
     requestAnimationFrame(() => {
@@ -372,6 +311,17 @@ export function AiChatScreen({ presentation = "screen" }) {
 
       const accountId = useAccountAccessStore.getState().accountId;
       if (!accountId || !useChatStore.persist.hasHydrated() || useChatStore.getState().ownerAccountId !== accountId) return;
+      if (requestingPermission.current) return;
+      requestingPermission.current = true;
+      try {
+        if (!await ensureAiPermission(accountId, "chat")) return;
+      } catch (error) {
+        setStatus("error", error.message);
+        return;
+      } finally {
+        requestingPermission.current = false;
+      }
+      if (useAccountAccessStore.getState().accountId !== accountId) return;
       setDraft("");
       addMessage({ role: "user", content: question });
       setStatus("loading");
@@ -404,9 +354,11 @@ export function AiChatScreen({ presentation = "screen" }) {
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${accessToken}`,
+              "x-suppro-ai-privacy": String(AI_PRIVACY_VERSION),
             },
             body: JSON.stringify({
               mode: "chat",
+              privacyVersion: AI_PRIVACY_VERSION,
               question,
               conversation,
               stats: chatStatsInput,
@@ -539,7 +491,7 @@ export function AiChatScreen({ presentation = "screen" }) {
                   pointerEvents="none"
                   style={styles.conversationHeaderTitleWrap}
                 >
-                  <Text style={styles.conversationHeaderTitle}>Suppro AI</Text>
+                  <Text maxFontSizeMultiplier={1.6} style={styles.conversationHeaderTitle}>Suppro AI</Text>
                 </View>
 
                 <View style={[styles.headerSide, styles.headerSideEnd]}>
@@ -554,7 +506,7 @@ export function AiChatScreen({ presentation = "screen" }) {
                       pressed && styles.headerActionPressed,
                     ]}
                   >
-                    <Text style={styles.headerActionText}>Clear</Text>
+                    <Text maxFontSizeMultiplier={1.6} style={styles.headerActionText}>Clear</Text>
                   </Pressable>
                 </View>
               </View>
@@ -618,74 +570,83 @@ export function AiChatScreen({ presentation = "screen" }) {
               ) : null}
             </ScrollView>
           ) : (
-            <Pressable
-              onPress={Keyboard.dismiss}
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss keyboard"
-              style={styles.emptyStatePressable}
+            // Scrolls when larger text or a small phone leaves too little room.
+            <ScrollView
+              style={styles.emptyStateScroll}
+              contentContainerStyle={styles.emptyStateScrollContent}
+              alwaysBounceVertical={false}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
             >
-              <View
-                style={[
-                  styles.emptyState,
-                  // Centred in the space above the composer (and keyboard).
-                  { paddingBottom: Math.max(spacing.lg, composerReservedSpace) },
-                ]}
+              <Pressable
+                onPress={Keyboard.dismiss}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss keyboard"
+                style={styles.emptyStatePressable}
               >
-                <Reanimated.View
-                  layout={EMPTY_STATE_LAYOUT_TRANSITION}
-                  style={styles.emptyStateGroup}
+                <View
+                  style={[
+                    styles.emptyState,
+                    // Centred in the space above the composer (and keyboard).
+                    { paddingBottom: Math.max(spacing.lg, composerReservedSpace) },
+                  ]}
                 >
-                  <LinearGradient
-                    colors={appTheme.tabBar.fabGradient}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.heroMark}
+                  <Reanimated.View
+                    layout={EMPTY_STATE_LAYOUT_TRANSITION}
+                    style={styles.emptyStateGroup}
                   >
-                    <Image
-                      source={require("@/assets/icons/Supprologo.png")}
-                      style={styles.heroLogo}
-                      resizeMode="contain"
-                    />
-                  </LinearGradient>
-                  <Text style={styles.heroTitle}>Ask Suppro AI</Text>
-                  <Text style={styles.heroSubtitle}>
-                    Get quick answers using your saved schedule, adherence
-                    history, and tracked health metrics.
-                  </Text>
-
-                  {showSuggestedPrompts ? (
-                    <Reanimated.View
-                      entering={FadeIn.duration(200)}
-                      exiting={FadeOut.duration(140)}
-                      style={styles.promptStack}
+                    <LinearGradient
+                      colors={appTheme.tabBar.fabGradient}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 1 }}
+                      style={styles.heroMark}
                     >
-                      {SUGGESTED_PROMPTS.map((prompt) => (
-                        <Pressable
-                          key={prompt}
-                          onPress={() => sendSuggestedPrompt(prompt)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Ask: ${prompt}`}
-                          style={({ pressed }) => [
-                            styles.promptChip,
-                            pressed && styles.promptChipPressed,
-                          ]}
-                        >
-                          <Text style={styles.promptText}>{prompt}</Text>
-                        </Pressable>
-                      ))}
-                    </Reanimated.View>
-                  ) : null}
-
-                  <Reanimated.View layout={EMPTY_STATE_LAYOUT_TRANSITION}>
-                    <Text style={styles.heroDisclaimer}>
-                      Educational only, not medical advice. Talk to a clinician
-                      before starting or changing supplements. AI can make
-                      mistakes.
+                      <Image
+                        source={require("@/assets/icons/Supprologo.png")}
+                        style={styles.heroLogo}
+                        resizeMode="contain"
+                      />
+                    </LinearGradient>
+                    <Text style={styles.heroTitle}>Ask Suppro AI</Text>
+                    <Text style={styles.heroSubtitle}>
+                      Get quick answers using your saved schedule, adherence
+                      history, and tracked health metrics.
                     </Text>
+
+                    {showSuggestedPrompts ? (
+                      <Reanimated.View
+                        entering={FadeIn.duration(200)}
+                        exiting={FadeOut.duration(140)}
+                        style={styles.promptStack}
+                      >
+                        {SUGGESTED_PROMPTS.map((prompt) => (
+                          <Pressable
+                            key={prompt}
+                            onPress={() => sendSuggestedPrompt(prompt)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Ask: ${prompt}`}
+                            style={({ pressed }) => [
+                              styles.promptChip,
+                              pressed && styles.promptChipPressed,
+                            ]}
+                          >
+                            <Text style={styles.promptText}>{prompt}</Text>
+                          </Pressable>
+                        ))}
+                      </Reanimated.View>
+                    ) : null}
+
+                    <Reanimated.View layout={EMPTY_STATE_LAYOUT_TRANSITION}>
+                      <Text style={styles.heroDisclaimer}>
+                        Educational only, not medical advice. Talk to a clinician
+                        before starting or changing supplements. AI can make
+                        mistakes.
+                      </Text>
+                    </Reanimated.View>
                   </Reanimated.View>
-                </Reanimated.View>
-              </View>
-            </Pressable>
+                </View>
+              </Pressable>
+            </ScrollView>
           )}
 
           <View
@@ -942,14 +903,20 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.lg,
   },
   emptyState: {
-    flex: 1,
+    flexGrow: 1,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 8,
     paddingBottom: spacing.lg,
   },
-  emptyStatePressable: {
+  emptyStateScroll: {
     flex: 1,
+  },
+  emptyStateScrollContent: {
+    flexGrow: 1,
+  },
+  emptyStatePressable: {
+    flexGrow: 1,
   },
   emptyStateGroup: {
     width: "100%",

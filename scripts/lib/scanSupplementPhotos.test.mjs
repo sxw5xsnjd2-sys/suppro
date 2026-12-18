@@ -9,6 +9,7 @@ function loadEdgeFunctionErrorsModule() {
   );
 
   const transformed = source
+    .replace(/import[^\n]+aiPermissions";\n/, "")
     .replace(/export async function /g, "async function ")
     .replace(/export function /g, "function ");
 
@@ -47,7 +48,7 @@ function loadScanSupplementPhotosModule(overrides = {}) {
 
   const transformed = source
     .replace(
-      /import\s+\{\s*getAccessTokenOrCreateSession\s*\}\s+from\s+"@src\/lib\/supabase";\n/,
+      /import\s+\{\s*getAccessTokenOrCreateSession, supabase\s*\}\s+from\s+"@src\/lib\/supabase";\n/,
       ""
     )
     .replace(
@@ -66,11 +67,14 @@ function loadScanSupplementPhotosModule(overrides = {}) {
       /import\s+\{\s*getLatencyTraceHeaders\s*\}\s+from\s+"@src\/lib\/latencyTelemetry";\n/,
       ""
     )
+    .replace(/import[^\n]+aiPermissions";\n/, "")
     .replace(/export async function /g, "async function ")
     .replace(/export function /g, "function ");
 
   const factory = new Function(
     "getAccessTokenOrCreateSession",
+    "supabase",
+    "AI_PRIVACY_VERSION",
     "normalizeEdgeFunctionError",
     "createScannerFailure",
     "SCANNER_FAILURE_CATEGORIES",
@@ -88,6 +92,8 @@ return {
 
   return factory(
     overrides.getAccessTokenOrCreateSession ?? (async () => ""),
+    overrides.supabase,
+    1,
     overrides.normalizeEdgeFunctionError ??
       loadEdgeFunctionErrorsModule().normalizeEdgeFunctionError,
     overrides.createScannerFailure ?? createFailure,
@@ -1078,11 +1084,14 @@ test("scanSupplementPhotos forwards barcodeType to the edge function payload", a
     barcode: "X00131RGZ5",
     barcodeType: "code128",
     scanSessionId: "9",
+    currentProduct: { notes: "private and unrelated" },
   });
 
   assert.equal(capturedBody?.barcode, "X00131RGZ5");
   assert.equal(capturedBody?.barcodeType, "code128");
   assert.equal(capturedBody?.scanSessionId, "9");
+  assert.equal(capturedBody.privacyVersion, 1);
+  assert.equal("currentProduct" in capturedBody, false);
 });
 
 test("scanSupplementPhotos emits request timings and propagates one trace ID", async () => {
@@ -1467,4 +1476,12 @@ test("photo extraction applies adaptive visual evidence while preserving product
   assert.match(source, /ingredient_panel_complete/u);
   assert.match(source, /dose_verification_required/u);
   assert.match(source, /dose_confidence/u);
+});
+
+test("photo upload stops if the authenticated account changed before transport", async () => {
+  const { scanSupplementPhotos } = loadScanSupplementPhotosModule({
+    supabase: { auth: { getSession: async () => ({ data: { session: { user: { id: "second" } } } }) } },
+    fetch: async () => assert.fail("a different account must not upload the images"),
+  });
+  await assert.rejects(scanSupplementPhotos({}, { expectedAccountId: "first" }), /signed-in account changed/);
 });

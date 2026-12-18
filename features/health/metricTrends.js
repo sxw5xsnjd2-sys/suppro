@@ -2,6 +2,7 @@ import {
   isNumericMetric,
   normalizeMetric,
 } from "./metricDefinitions";
+import { getCalculationEntries } from "./entries";
 
 function parseISODate(value) {
   const [year, month, day] = String(value || "")
@@ -133,17 +134,20 @@ export function computeMetricImprovement(
         };
       }
 
-      const currentValues = numericValues(currentEntries);
+      const currentValues = numericValues(getCalculationEntries(metric, currentEntries));
       if (currentValues.length === 0) return null;
 
-      const previousValues = numericValues(
-        entriesForMetricInWindow(
-          healthEntries,
-          metric.key,
-          previousPeriodStart,
-          previousPeriodEnd
-        )
+      const previousEntries = entriesForMetricInWindow(
+        healthEntries,
+        metric.key,
+        previousPeriodStart,
+        previousPeriodEnd
       );
+      const previousValues = numericValues(getCalculationEntries(metric, previousEntries));
+
+      // Sample sizes are shown as "over N entries", so they count entries logged.
+      const currentSampleSize = numericValues(currentEntries).length;
+      const previousSampleSize = numericValues(previousEntries).length;
 
       if (previousValues.length > 0) {
         const baselineAverage = average(previousValues);
@@ -158,9 +162,9 @@ export function computeMetricImprovement(
           label: metric.label,
           kind: "numeric",
           metric,
-          sampleSize: currentValues.length + previousValues.length,
-          currentSampleSize: currentValues.length,
-          previousSampleSize: previousValues.length,
+          sampleSize: currentSampleSize + previousSampleSize,
+          currentSampleSize,
+          previousSampleSize,
           earlyAverage: baselineAverage,
           recentAverage,
           method: "current_vs_previous",
@@ -174,8 +178,8 @@ export function computeMetricImprovement(
           label: metric.label,
           kind: "numeric",
           metric,
-          sampleSize: currentValues.length,
-          currentSampleSize: currentValues.length,
+          sampleSize: currentSampleSize,
+          currentSampleSize,
           previousSampleSize: 0,
           earlyAverage: currentValues[0],
           recentAverage: currentValues[0],
@@ -195,8 +199,8 @@ export function computeMetricImprovement(
         label: metric.label,
         kind: "numeric",
         metric,
-        sampleSize: currentValues.length,
-        currentSampleSize: currentValues.length,
+        sampleSize: currentSampleSize,
+        currentSampleSize,
         previousSampleSize: 0,
         earlyAverage: baselineValue,
         recentAverage: recentValue,

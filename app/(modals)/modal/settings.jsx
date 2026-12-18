@@ -6,13 +6,15 @@ import {
   Pressable,
   Share,
   StyleSheet,
-  Text,
   View,
 } from "react-native";
+import { useLargeText } from "@/components/common/layout/useLargeText";
+import { Text } from "@/components/common/ui/AppText";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import { AppButton, AppHeader } from "@/components/common/ui";
+import { PRIVACY_SETTINGS_ROUTE } from "@/features/privacy/privacyChoices";
 import { SupplementReminderSettings } from "@/features/reminders/components/SupplementReminderSettings";
 import { IS_SUPPLEMENT_REMINDERS_SUPPORTED } from "@/features/reminders/supplementReminders";
 import { resolveBackNavigationAction } from "@/features/subscriptions/accessPolicy";
@@ -20,7 +22,6 @@ import { PremiumSettingsCard } from "@/features/subscriptions/components/Premium
 import AccountIcon from "@/assets/icons/profile/account.svg";
 import ConnectionsIcon from "@/assets/icons/profile/connections.svg";
 import FavouriteIcon from "@/assets/icons/profile/favourite.svg";
-import QuestionnaireIcon from "@/assets/icons/profile/questionnaire.svg";
 import { appTheme, spacing, typography } from "@/theme";
 
 const SUPPRO_BOOK_IMAGE = require("@/assets/images/suppro-book.png");
@@ -39,6 +40,16 @@ function ContactIcon({ width, height, color }) {
   return (
     <Ionicons
       name="mail-outline"
+      size={Math.min(width, height)}
+      color={color}
+    />
+  );
+}
+
+function PrivacyIcon({ width, height, color }) {
+  return (
+    <Ionicons
+      name="shield-checkmark-outline"
       size={Math.min(width, height)}
       color={color}
     />
@@ -68,6 +79,8 @@ async function inviteFriendsAndFamily() {
 }
 
 function BookPromoCard() {
+  const largeText = useLargeText();
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -79,6 +92,7 @@ function BookPromoCard() {
       }
       style={({ pressed }) => [
         styles.bookPromoCard,
+        largeText && styles.bookPromoCardStacked,
         pressed && styles.bookPromoCardPressed,
       ]}
     >
@@ -100,7 +114,7 @@ function BookPromoCard() {
           }
         />
       </View>
-      <View style={styles.bookPromoCopy}>
+      <View style={[styles.bookPromoCopy, largeText && styles.bookPromoCopyStacked]}>
         <Text style={styles.bookPromoEyebrow}>Want more?</Text>
         <Text style={styles.bookPromoTitle}>Buy our book</Text>
         <Text style={styles.bookPromoSubtitle}>
@@ -252,11 +266,16 @@ export default function SettingsScreen() {
           route: "/favourites",
           Icon: FavouriteIcon,
         },
+      ],
+    },
+    {
+      key: "privacy",
+      items: [
         {
-          key: "questionnaire",
-          label: "Retake questionnaire",
-          route: "/onboarding?mode=retake",
-          Icon: QuestionnaireIcon,
+          key: "privacy",
+          label: "Privacy",
+          route: PRIVACY_SETTINGS_ROUTE,
+          Icon: PrivacyIcon,
         },
       ],
     },
@@ -363,6 +382,16 @@ const styles = StyleSheet.create({
     shadowRadius: 22,
     elevation: 4,
   },
+  bookPromoCardStacked: {
+    flexDirection: "column",
+    alignItems: "flex-start",
+  },
+  bookPromoCopyStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+    alignSelf: "stretch",
+  },
   bookPromoCardPressed: {
     transform: [{ scale: 0.985 }],
     shadowOpacity: 0.06,
@@ -438,6 +467,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: spacing.md,
     paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   itemRowBorder: {
     borderBottomWidth: 1,
@@ -472,6 +502,7 @@ const styles = StyleSheet.create({
     marginTop: spacing.lg,
     marginBottom: spacing.md,
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "center",
     gap: 14,

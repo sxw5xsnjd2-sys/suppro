@@ -1,5 +1,6 @@
 import React from "react";
-import { Alert, Linking, StyleSheet, Text, View } from "react-native";
+import { Alert, Linking, StyleSheet, View } from "react-native";
+import { Text } from "@/components/common/ui/AppText";
 import { BackdropScreen } from "@/components/common/layout/BackdropScreen";
 import { AppButton, PrimaryCard } from "@/components/common/ui";
 import { MeSubpageHeader } from "@/features/me/components/MeSubpageHeader";

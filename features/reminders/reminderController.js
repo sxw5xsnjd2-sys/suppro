@@ -53,8 +53,11 @@ export function createSupplementReminderController({
     preferenceLoaded: false,
     permission: { status: "undetermined", canAskAgain: true },
     permissionLoaded: false,
+    // What the phone itself confirms is queued: { count, queuedCount, nextAt,
+    // isComplete, endsAt }, or null when nothing should be.
     coverage: null,
   };
+  let preferenceChange = 0;
   let preferencePromise = Promise.resolve();
   let operationQueue = Promise.resolve();
   let pendingSync = null;
@@ -161,15 +164,23 @@ export function createSupplementReminderController({
     });
 
     await ensureChannel();
-    await applyReminderPlan({
+    const { queuedCount } = await applyReminderPlan({
       notifications,
       reminders: plan.reminders,
       accountId,
     });
+    if (queuedCount < plan.reminders.length) {
+      logger.warn("Some supplement reminders were not queued", {
+        planned: plan.reminders.length,
+        queued: queuedCount,
+      });
+    }
     if (state.accountId !== accountId) return;
     setState({
       coverage: {
         count: plan.reminders.length,
+        queuedCount,
+        nextAt: plan.reminders[0]?.fireAt ?? null,
         isComplete: plan.isComplete,
         endsAt: plan.coverageEndsAt,
       },
@@ -272,35 +283,51 @@ export function createSupplementReminderController({
     return state.permission;
   }
 
-  async function setEnabled(enabled) {
+  // The new value is in the state before this returns, so a switch showing it
+  // never renders the old value again after a tap. (A native switch that is
+  // briefly handed its old value snaps back, then ignores the next tap.) It is
+  // put back if it couldn't be saved. With quick taps, the last one wins.
+  // Resolves to { saved }.
+  async function setEnabled(nextEnabled) {
     const accountId = state.accountId;
-    if (!accountId) return state;
+    if (!accountId || !state.preferenceLoaded) return { saved: false };
 
-    await preferencePromise;
-    if (state.accountId !== accountId) return state;
+    const enabled = Boolean(nextEnabled);
+    const previous = {
+      enabled: state.enabled,
+      hasExplicitPreference: state.hasExplicitPreference,
+    };
+    const change = ++preferenceChange;
+    setState({ enabled, hasExplicitPreference: true });
 
-    setState({
-      enabled: Boolean(enabled),
-      hasExplicitPreference: true,
-      preferenceLoaded: true,
-    });
-
-    try {
-      await storage.setItem(
+    const saving = preferencePromise.then(() =>
+      storage.setItem(
         getReminderPreferenceStorageKey(accountId),
         enabled ? "true" : "false"
-      );
+      )
+    );
+    // Saves run one after another, so the stored value is the last tap's.
+    preferencePromise = saving.catch(() => undefined);
+    let saved = true;
+    try {
+      await saving;
     } catch (error) {
+      saved = false;
       logger.warn("Failed to save supplement reminder preference", error);
+      if (state.accountId === accountId && change === preferenceChange) {
+        setState(previous);
+      }
+    }
+    if (state.accountId !== accountId || change !== preferenceChange) {
+      return { saved };
     }
 
-    if (enabled && state.permission.status === "undetermined") {
+    if (saved && enabled && state.permission.status === "undetermined") {
       await requestPermission();
-      return state;
+    } else {
+      await requestSync();
     }
-
-    await requestSync();
-    return state;
+    return { saved };
   }
 
   // The one automatic prompt: shown once per device, only for a signed-in

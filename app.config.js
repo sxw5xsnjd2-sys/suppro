@@ -90,6 +90,7 @@ module.exports = ({ config }) => {
       infoPlist: {
         ...(config.ios?.infoPlist ?? {}),
         CFBundleAllowMixedLocalizations: true,
+        RCTAsyncStorageExcludeFromBackup: true,
         NSHealthShareUsageDescription:
           "Allow $(PRODUCT_NAME) to read Apple Health data so your metrics stay up to date in Suppro.",
         NSHealthUpdateUsageDescription:

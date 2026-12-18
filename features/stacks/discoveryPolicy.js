@@ -104,11 +104,32 @@ export function getPublicProfileHref(publicId) {
   return `/people/${encodeURIComponent(trimString(publicId))}`;
 }
 
+const PUBLIC_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const WEB_ORIGIN_PATTERN = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
+
+export function isPublicProfileId(value) {
+  return PUBLIC_ID_PATTERN.test(trimString(value));
+}
+
 // The link a member shares for their own profile and Stack. It opens the same
 // screen as Discover People, behind the same sign-in and monthly view rules.
-export function getPublicProfileShareUrl(publicId) {
-  const id = trimString(publicId);
-  return id ? `suppro://people/${encodeURIComponent(id)}` : "";
+// origin is the website that hosts the link files (docs/stack-links.md). Until
+// that is set up the app's own suppro:// link is used, which opens SUPPRO but
+// does nothing on a phone without it.
+export function getPublicProfileShareUrl(publicId, { origin = "" } = {}) {
+  if (!isPublicProfileId(publicId)) return "";
+  const id = trimString(publicId).toLowerCase();
+  const webOrigin = trimString(origin).replace(/\/+$/u, "");
+  return WEB_ORIGIN_PATTERN.test(webOrigin)
+    ? `${webOrigin}/people/${id}`
+    : `suppro://people/${id}`;
+}
+
+// Only the link is shared. With a sentence as well, "Copy" puts both on the
+// clipboard, and pasting that into a browser searches for it.
+export function getStackShareContent(url, platformOS) {
+  return platformOS === "ios" ? { url } : { message: url };
 }
 
 // Opens the existing SUPPRO product or ingredient page. Custom supplements

@@ -25,14 +25,14 @@ export function createAccountFunctionError(fields) {
 export async function invokeAccountFunction(
   functionName,
   body,
-  { fallbackMessage = "Something went wrong. Please try again.", signal } = {}
+  { fallbackMessage = "Something went wrong. Please try again.", signal, expectedUserId } = {}
 ) {
   const { data: sessionData, error: sessionError } =
     await supabase.auth.getSession();
   if (sessionError) throw sessionError;
 
   const accessToken = getNonAnonymousAccessToken(sessionData?.session);
-  if (!accessToken) {
+  if (!accessToken || (expectedUserId && sessionData?.session?.user?.id !== expectedUserId)) {
     throw createAccountFunctionError({
       status: 401,
       code: "signed_out",

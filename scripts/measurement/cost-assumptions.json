@@ -1,0 +1,46 @@
+{
+  "_readme": "Assumptions used by `npm run report:measurement` to ESTIMATE barcode provider costs. AI costs come from the database table phase1_internal.prices, not from this file. Mark an entry confirmed only after checking it against an invoice or the provider's own pricing page. Leave a value null when unknown: the report then shows the cost as UNAVAILABLE instead of guessing.",
+  "fx": {
+    "USD_GBP": null,
+    "EUR_GBP": null,
+    "source": "Set to the rate used by your finance records, e.g. the rate on your last provider invoice."
+  },
+  "providers": {
+    "go_upc": {
+      "pricing": "subscription",
+      "currency": "USD",
+      "monthlyFee": 74.95,
+      "includedRequests": 5000,
+      "confirmed": false,
+      "note": "About $74.95/month for 5,000 lookups (SUPPRO Improvement Plan, from a third-party comparison page). Plan decision #8 is still open: confirm the plan you actually pay for."
+    },
+    "ean_search": {
+      "pricing": "unknown",
+      "currency": "GBP",
+      "monthlyFee": null,
+      "includedRequests": null,
+      "confirmed": false,
+      "note": "Pricing not confirmed (Improvement Plan). Name searches use credits."
+    },
+    "healthcare_api": {
+      "pricing": "unknown",
+      "currency": "GBP",
+      "monthlyFee": null,
+      "includedRequests": null,
+      "confirmed": false,
+      "note": "Currently disabled; price after the trial unknown."
+    },
+    "open_food_facts": {
+      "pricing": "free",
+      "currency": "GBP",
+      "confirmed": true,
+      "note": "Free, open data (ODbL); no charge per request."
+    },
+    "dsld": {
+      "pricing": "free",
+      "currency": "GBP",
+      "confirmed": true,
+      "note": "NIH public API; no charge per request."
+    }
+  }
+}

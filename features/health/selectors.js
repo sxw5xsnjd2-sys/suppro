@@ -3,6 +3,7 @@ import {
   MANUAL_ENTRY_SOURCE,
   isAppleHealthSupportedMetric,
 } from "./metricDefinitions";
+import { isNap } from "./sleep";
 
 const EMPTY_ENTRIES = [];
 const EMPTY_SOURCE_SETTINGS = {};
@@ -56,9 +57,11 @@ function getCachedEffectiveEntries(entries, sourceSettings, metricKey) {
     .map((entry) => normalizeHealthEntry(entry))
     .filter(Boolean);
 
+  // The member's own value replaces Apple Health's for that day. A nap doesn't
+  // replace anything: it adds to the night.
   const manualEntryDates = new Set(
     normalizedEntries
-      .filter((entry) => entry.source === MANUAL_ENTRY_SOURCE)
+      .filter((entry) => entry.source === MANUAL_ENTRY_SOURCE && !isNap(entry))
       .map((entry) => `${entry.type}:${entry.date}`)
   );
 
